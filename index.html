@@ -323,6 +323,8 @@ fieldset.data:not(:disabled){box-shadow:inset 3px 0 0 var(--accent)}
       <label class="switch"><input id="guides" type="checkbox" role="switch" checked>Safe Area</label>
       <span class="sep"></span>
       <label class="switch"><input id="measure" type="checkbox" role="switch" checked>Measurements</label>
+      <span class="sep" id="cameraSep" hidden></span>
+      <label class="switch" id="cameraRow" hidden title="Turn off for an under-display camera"><input id="camera" type="checkbox" role="switch" checked>Camera</label>
     </div>
     <div class="float bottom" role="toolbar" aria-label="Zoom and rotation">
       <button class="tool" id="zoomOut" type="button" aria-label="Zoom Out" title="Zoom Out (−)"><svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M12.5 12.5l4.5 4.5M6 8.5h5"/></svg></button>
@@ -547,7 +549,8 @@ const isApple = device => (device.brand ?? 'Apple') === 'Apple';
 const orientations = ['portrait','landscape','right'];
 const FORMATS = {png:'Export PNG', svg:'Export SVG', bundle:'Export Unity Bundle', device:'Export .device'};
 
-let selected = catalog.has(store.get('device')) ? store.get('device') : 'iphone-17-pro';
+// The site always opens on the iPhone Duo, folded, in portrait.
+let selected = 'iphone-duo';
 let orientation = 'portrait';
 let modes = [];
 let drafts = {};
@@ -594,6 +597,8 @@ function selectDevice(id) {
   store.set('lastByBrand', lastByBrand);
   if ($('brand').value !== brandOf(id)) { $('brand').value = brandOf(id); fillDevices(); }
   $('device').value = id;
+  // Foldables start folded, in portrait.
+  if (foldOf()) orientation = 'portrait';
   loadDevice();
 }
 $('device').addEventListener('change', () => selectDevice($('device').value));
@@ -1065,6 +1070,27 @@ function cutoutShape(m, orient) {
   return {x,y,w,h,radii};
 }
 
+// Under-display cameras can be hidden from the overlay, per device and display
+// mode. A notch is part of the bezel, so it always shows. The .device file
+// keeps the cutout either way.
+const hasCamera = m => m.cutout.shape !== 'none' && m.cutout.shape !== 'notch';
+const cameraHidden = (mode = currentMode()) => Boolean(mode && store.get('hiddenCameras', {})[selected]?.[mode.name]);
+const showsCutout = m => !(hasCamera(m) && cameraHidden());
+function showCamera() {
+  const on = Boolean(drafts) && hasCamera(drafts.portrait);
+  $('cameraRow').hidden = $('cameraSep').hidden = !on;
+  $('camera').checked = !cameraHidden();
+}
+$('camera').addEventListener('input', () => {
+  const all = store.get('hiddenCameras', {});
+  const name = currentMode().name;
+  all[selected] ??= {};
+  if ($('camera').checked) delete all[selected][name]; else all[selected][name] = true;
+  if (!Object.keys(all[selected]).length) delete all[selected];
+  store.set('hiddenCameras', all);
+  schedule();
+});
+
 // A notch hangs from the bezel: rounded lower corners and small curved
 // shoulders where it meets the screen edge. Other cutouts are rounded boxes.
 function cutoutD(m, orient, ox, oy) {
@@ -1168,12 +1194,12 @@ function paint(canvas, scale, {m = model, orient = orientation, guide = false, g
       ctx.setLineDash([]);
     }
   }
-  const cutD = cutoutD(m, orient, bx, by);
+  const cutD = showsCutout(m) && cutoutD(m, orient, bx, by);
   if (cutD) {
     // A notch is part of the bezel; camera holes and pills are black glass.
     ctx.fillStyle = m.cutout.shape === 'notch' ? options.color : m.cutout.shape === 'pill' ? '#000' : '#090a0b';
     ctx.fill(new Path2D(cutD));
-    const lens = islandLens(m, orient);
+    const lens = showsCutout(m) && islandLens(m, orient);
     if (lens) {
       const {cx, cy, r, short} = lens;
       const glass = ctx.createRadialGradient(bx+cx-r*.25, by+cy-r*.25, r*.05, bx+cx, by+cy, r);
@@ -1222,9 +1248,9 @@ function buildSVG(m, orient, guide) {
   if (guide && l+r < m.width && t+bt < m.height) {
     out.push(`<rect x="${bx+l}" y="${by+t}" width="${m.width-l-r}" height="${m.height-t-bt}" fill="none" stroke="#ff9f0a" stroke-width="1.5" stroke-dasharray="5 4"/>`);
   }
-  const cutD = cutoutD(m, orient, bx, by);
+  const cutD = showsCutout(m) && cutoutD(m, orient, bx, by);
   if (cutD) out.push(`<path d="${cutD}"${m.cutout.shape === 'notch' ? ` fill="${options.color}"` : m.cutout.shape === 'pill' ? ' fill="#000"' : ''}/>`);
-  const lens = islandLens(m, orient);
+  const lens = showsCutout(m) && islandLens(m, orient);
   if (lens) {
     const {cx, cy, r, short} = lens;
     out.push(`<radialGradient id="lens" cx="${num(bx+cx-r*.25)}" cy="${num(by+cy-r*.25)}" r="${num(r*1.1)}" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#1d2638"/><stop offset=".55" stop-color="#0c1019"/><stop offset="1" stop-color="#030407"/></radialGradient>`);
@@ -1503,6 +1529,7 @@ function schedule() {
   cancelAnimationFrame(frame);
   frame = requestAnimationFrame(()=>{
     if (!model) return;
+    showCamera();
     const {left:bx, top:by} = size(model);
     const {width, height, scale, left, top} = layout();
     const pw = width*scale, ph = height*scale;
@@ -1733,7 +1760,11 @@ function drawAnnotations(left, top, scale, bx, by, width, height) {
 
 /* ---------- Events ---------- */
 
-$('mode').addEventListener('change',()=>{ loadMode(true); rememberOpen(); });
+$('mode').addEventListener('change',()=>{
+  if (foldOf()) orientation = naturalOrient(currentMode());
+  loadMode(true);
+  rememberOpen();
+});
 for (const id of orientations) $(id).addEventListener('click',()=>{orientation=id;showOrientation();});
 for (const id of ['guides','measure']) $(id).addEventListener('input',schedule);
 for (const id of ['bezelSide','bezelEnd']) $(id).addEventListener('input',()=>{ showBezel(); schedule(); });
@@ -1845,10 +1876,9 @@ function setFolded(folded) {
   const to = folded ? closedIndex() : openIndex();
   if (!fold || to < 0 || isClosed(modes[from]) === folded) return;
   if (!folded) rememberOpen();
-  // The phone stays in the hand the same way, so the orientation follows the fold.
-  const fromOrient = orientation;
-  const physical = normAngle(ANGLE[fromOrient] + (folded ? -fold.turn : fold.turn));
-  const toOrient = orientAt(physical) ?? 'portrait';
+  // Folded starts in portrait; open starts the way the display faces you
+  // after unfolding the phone from portrait.
+  const toOrient = naturalOrient(modes[to]);
 
   $('mode').value = String(to);
   orientation = toOrient;
