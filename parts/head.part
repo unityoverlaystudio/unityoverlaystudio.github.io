@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="Build transparent device overlays and .device files for Unity Device Simulator."><meta name="color-scheme" content="light dark"><title>Overlay Studio</title>
+<style>
+:root{
+  color-scheme:light dark;
+  --window:#ffffff;--panel:#f6f8fa;--canvas:#ffffff;--dot:#d1d9e0;--line:#d1d9e0;--field:#ffffff;--field-line:#d1d9e0;--button:#f6f8fa;
+  --text:#1f2328;--secondary:#59636e;--accent:#0969da;--accent-text:#0969da;--on-accent:#ffffff;--primary:#1f883d;--primary-hover:#1c8139;
+  --measure:#1f2328;--on-measure:#ffffff;--hover:rgb(208 215 222 / .32);--selected-quiet:#eff2f5;--checker-a:#ffffff;--checker-b:#f6f8fa;
+  --float:rgb(255 255 255 / .9);--shadow:0 8px 24px rgb(140 149 159 / .2),0 0 0 1px #d1d9e0;
+  /* Region colours for the preview, the same in both appearances */
+  --safe:#b9f8cf;--safe-ink:#008236;--inset:#ffd6a7;--inset-ink:#ca3500;--occ:#e9d4ff;--occ-ink:#8200db;--radius-ink:#c6005c;
+  --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,monospace;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans",Helvetica,Arial,sans-serif;font-size:13px;line-height:1.4;
+}
+/* Dark: follows the system unless Appearance is set to Light or Dark. */
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark;
+  --window:#0d1117;--panel:#151b23;--canvas:#0d1117;--dot:#3d444d;--line:#3d444d;--field:#0d1117;--field-line:#3d444d;--button:#212830;
+  --text:#f0f6fc;--secondary:#9198a1;--accent:#1f6feb;--accent-text:#4493f8;--on-accent:#ffffff;--primary:#238636;--primary-hover:#29903b;
+  --measure:#f0f6fc;--on-measure:#0d1117;--hover:rgb(101 108 118 / .2);--selected-quiet:#212830;--checker-a:#151b23;--checker-b:#1b222b;
+  --float:rgb(21 27 35 / .88);--shadow:0 8px 24px rgb(1 4 9 / .75),0 0 0 1px #3d444d;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;
+  --window:#0d1117;--panel:#151b23;--canvas:#0d1117;--dot:#3d444d;--line:#3d444d;--field:#0d1117;--field-line:#3d444d;--button:#212830;
+  --text:#f0f6fc;--secondary:#9198a1;--accent:#1f6feb;--accent-text:#4493f8;--on-accent:#ffffff;--primary:#238636;--primary-hover:#29903b;
+  --measure:#f0f6fc;--on-measure:#0d1117;--hover:rgb(101 108 118 / .2);--selected-quiet:#212830;--checker-a:#151b23;--checker-b:#1b222b;
+  --float:rgb(21 27 35 / .88);--shadow:0 8px 24px rgb(1 4 9 / .75),0 0 0 1px #3d444d;
+}}
+@media (prefers-contrast:more){:root{--line:var(--field-line);--secondary:var(--text)}}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--window);color:var(--text)}
+button,input,select{font:inherit;color:inherit}
+:focus-visible{outline:3px solid color-mix(in srgb,var(--accent) 55%,transparent);outline-offset:1px;border-radius:6px}
+a{color:var(--accent-text);text-underline-offset:3px}
+[hidden]{display:none!important}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+/* Controls: macOS sizing, 28 px tall */
+button,select,input:not([type=checkbox]):not([type=radio]){min-height:28px;border-radius:6px;border:1px solid var(--line);background:var(--field);padding:4px 8px;min-width:0}
+button,select{background:var(--button)}
+input:not([type=checkbox]):not([type=radio]){border-color:var(--field-line)}
+button{cursor:pointer;font-weight:500}
+button:hover:not(:disabled){background:color-mix(in srgb,var(--button),var(--text) 8%)}
+button:disabled,input:disabled{opacity:.45;cursor:default}
+button.prominent{background:var(--primary);border-color:transparent;color:var(--on-accent);font-weight:600;padding:4px 14px}
+button.prominent:hover:not(:disabled){background:var(--primary-hover)}
+input[type=checkbox],input[type=radio]{accent-color:var(--accent);width:14px;height:14px;margin:0}
+input[type=color]{padding:2px;width:44px;cursor:pointer}
+input[type=number]{font-variant-numeric:tabular-nums;text-align:right}
+select{cursor:pointer}
+
+/* App frame: sidebar · canvas · inspector */
+.app{display:grid;height:100dvh;grid-template-columns:304px minmax(0,1fr);grid-template-rows:52px minmax(0,1fr);
+  grid-template-areas:"bar bar" "insp canvas"}
+.toolbar{grid-area:bar;display:flex;align-items:center;gap:10px;padding:0 12px;border-bottom:1px solid var(--line);background:var(--panel)}
+.canvas{grid-area:canvas;display:flex;flex-direction:column;min-height:0;min-width:0}
+.inspector{grid-area:insp;border-right:1px solid var(--line);background:var(--panel);overflow:auto}
+
+/* Toolbar */
+.brand{display:flex;align-items:center;gap:8px;font-weight:600;white-space:nowrap}
+.mark{width:20px;height:20px;border-radius:5px;background:var(--accent);display:grid;place-items:center}
+.mark i{width:8px;height:13px;border:1.5px solid var(--panel);border-radius:2.5px}
+.title{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
+.title h1{font-size:13px;font-weight:600;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.title select{max-width:220px;flex:none}
+.title h1{flex:0 1 auto}
+.divider{width:1px;height:20px;background:var(--line)}
+.icon-button{width:30px;padding:0;display:grid;place-items:center;border-color:transparent;background:transparent}
+.icon-button svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5}
+.segmented{display:flex;padding:2px;border-radius:7px;background:var(--selected-quiet);gap:2px}
+.segmented button{border:0;background:transparent;min-height:24px;padding:2px 10px;border-radius:5px;font-weight:500;white-space:nowrap}
+.segmented button[aria-pressed=true]{background:var(--field);box-shadow:0 1px 2px rgb(0 0 0 / .18)}
+kbd{font:inherit;font-size:11px;opacity:.75;margin-left:6px}
+
+
+/* Canvas */
+.stage{position:relative;flex:1;min-height:0;overflow:hidden;cursor:grab;touch-action:none;
+  background-color:var(--canvas);background-image:radial-gradient(circle,var(--dot) 1px,transparent 1.2px);background-size:16px 16px}
+.stage.panning{cursor:grabbing}
+.preview{position:absolute;left:0;top:0;border-radius:4px;
+  background:conic-gradient(var(--checker-a) 25%,var(--checker-b) 0 50%,var(--checker-a) 0 75%,var(--checker-b) 0) 0 0/16px 16px;transition:opacity .2s}
+.preview canvas{display:block;width:100%;height:100%}
+.stage[data-state=loading] .preview,.stage[data-state=unavailable] .preview{opacity:.25}
+@media (min-width:760px){html,body{overflow:hidden}}
+/* Annotations */
+.dims{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible;font-family:var(--mono);font-size:12px;font-variant-numeric:tabular-nums}
+.dims .ln{stroke-width:1;fill:none}
+.dims .ext{stroke-width:1;stroke-dasharray:2 3;opacity:.7;fill:none}
+.dims .pill text{font-weight:500}
+.dims .white .ln,.dims .white .ext{stroke:var(--measure)}.dims .white rect{fill:var(--measure)}.dims .white text{fill:var(--on-measure)}
+.dims .safe .ln,.dims .safe .ext{stroke:var(--safe-ink)}.dims .safe rect{fill:var(--safe-ink)}
+.dims .inset .ln,.dims .inset .ext{stroke:var(--inset-ink)}.dims .inset rect{fill:var(--inset-ink)}
+.dims .occ .ln,.dims .occ .ext{stroke:var(--occ-ink)}.dims .occ rect{fill:var(--occ-ink)}
+.dims .radius .ln,.dims .radius .ext{stroke:var(--radius-ink)}.dims .radius rect{fill:var(--radius-ink)}
+.dims .pill:not(.white) text{fill:#fff}
+.dims .caption{font-weight:500}
+.dims .caption.safe{fill:var(--safe-ink)}.dims .caption.inset{fill:var(--inset-ink)}.dims .caption.occ{fill:var(--occ-ink)}
+/* Floating bars over the canvas */
+.float{position:absolute;left:50%;transform:translateX(-50%);z-index:3;display:flex;align-items:center;gap:4px;padding:5px;
+  border-radius:999px;background:var(--float);box-shadow:var(--shadow);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);max-width:calc(100% - 24px);cursor:default}
+.float.top{top:14px}.float.bottom{bottom:14px}
+.float .sep{width:1px;height:22px;background:var(--line);margin:0 4px}
+.float .segmented{border-radius:999px}
+.float .segmented button{border-radius:999px;min-width:72px}
+.float .tool{width:34px;height:34px;min-height:34px;padding:0;border-radius:999px;border:0;background:transparent;display:grid;place-items:center}
+.float .tool:hover:not(:disabled){background:var(--hover)}
+.float .tool svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.switch{display:flex;align-items:center;gap:8px;padding:0 10px;font-weight:600;white-space:nowrap;cursor:pointer}
+.switch input{appearance:none;-webkit-appearance:none;width:32px;height:18px;border-radius:999px;background:var(--selected-quiet);border:1px solid var(--line);position:relative;cursor:pointer;transition:background .15s}
+.switch input::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:var(--secondary);transition:transform .15s,background .15s}
+.switch input:checked{background:var(--accent);border-color:var(--accent)}
+.switch input:checked::after{transform:translateX(14px);background:#fff}
+.zoom-range{width:110px;margin:0 8px;accent-color:var(--text)}
+.zoom-value{font-family:var(--mono);font-size:12px;color:var(--secondary);min-width:44px;text-align:right;padding-right:6px}
+.statusbar{display:flex;align-items:center;gap:14px;padding:6px 12px;border-top:1px solid var(--line);background:var(--panel);font-size:12px;color:var(--secondary);flex-wrap:wrap;min-height:34px}
+.statusbar .grow{flex:1}
+.statusbar output{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.statusbar button{min-height:22px;padding:1px 8px;font-size:12px}
+
+/* Inspector */
+.section{padding:14px 16px;border-bottom:1px solid var(--line);display:grid;gap:10px}
+.section:last-child{border-bottom:0}
+.section h2{font-size:13px;font-weight:600;margin:0;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.section h2 .value{font-weight:500;color:var(--secondary);font-variant-numeric:tabular-nums}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px 10px}
+.field{display:grid;gap:4px;font-size:12px;color:var(--secondary);min-width:0}
+.field>span:first-child{white-space:nowrap}
+.unit{position:relative;display:block}
+.unit input:not([type=checkbox]){width:100%;padding-right:30px}
+.unit::after{content:attr(data-unit);position:absolute;right:8px;top:50%;transform:translateY(-50%);font-size:11px;color:var(--secondary);pointer-events:none}
+.check{display:flex;align-items:center;gap:8px;color:var(--text)}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.note{font-size:12px;color:var(--secondary);margin:0}
+.inline{display:flex;align-items:center;gap:8px}
+/* Safe area: inputs sit where the inset is */
+.cross{display:grid;grid-template-columns:1fr 1fr 1fr;grid-template-areas:". t ." "l s r" ". b .";gap:6px;align-items:center}
+.cross .t{grid-area:t}.cross .r{grid-area:r}.cross .b{grid-area:b}.cross .l{grid-area:l}
+.cross .glyph{grid-area:s;justify-self:center;width:34px;height:52px;border:1.5px solid var(--secondary);border-radius:8px;position:relative}
+.cross .glyph::after{content:"";position:absolute;inset:7px 4px 5px;background:var(--safe);border:1px solid var(--safe-ink);border-radius:3px}
+.cross input{width:100%}
+.formats{display:grid;gap:6px}
+.formats label{display:grid;grid-template-columns:14px 1fr;column-gap:8px;align-items:start;color:var(--text)}
+.formats label input{margin-top:2px}
+.formats small{grid-column:2;color:var(--secondary);font-size:12px}
+.section .prominent{width:100%;min-height:32px}
+
+/* Medium: narrower settings column */
+@media (max-width:1099px){
+  .app{grid-template-columns:280px minmax(0,1fr)}
+  .brand-name{display:none}
+}
+/* Compact: one column, page scrolls */
+@media (max-width:759px){
+  :root{font-size:16px}
+  .app{display:flex;flex-direction:column;height:auto}
+  .toolbar{flex-wrap:wrap;padding:8px 12px;height:auto;gap:8px}
+  .title{order:1;flex-basis:100%}
+  .segmented{order:2;flex:1}.segmented button{flex:1;padding:2px 4px}
+  #toolbarExport{order:3}
+  #appearance{order:1;margin-left:auto}
+  .brand,.toolbar .divider,kbd{display:none}
+  button,select,input:not([type=checkbox]):not([type=radio]){min-height:44px}
+  .segmented button{min-height:40px}
+  input[type=checkbox],input[type=radio]{width:20px;height:20px}
+  .canvas{position:sticky;top:0;z-index:2;height:52vh;order:1}
+  .inspector{order:3}
+  .segmented .long{display:none}
+  .inspector{border:0;overflow:visible}
+  .field,.note,.statusbar,.group-label,.formats small{font-size:14px}
+  .option{padding:10px 8px}
+}
+/* Device data editing */
+fieldset.data{border:0;margin:0;padding:0;min-width:0}
+fieldset.data:disabled input,fieldset.data:disabled select{opacity:1;color:var(--secondary);background:transparent;border-color:var(--line);cursor:default}
+fieldset.data:disabled button{visibility:hidden}
+fieldset.data:not(:disabled){box-shadow:inset 3px 0 0 var(--accent)}
+.edit-actions{gap:8px}.grow{flex:1}
+.badge{font-size:11px;font-weight:600;padding:1px 7px;border-radius:999px;background:var(--selected-quiet);color:var(--secondary)}
+.credit{margin:0;padding:12px 16px 20px;font-size:11px;color:var(--secondary)}
+/* Export dropdown */
+#toolbarExport{display:inline-flex;align-items:center;gap:6px}
+.chevron{width:10px;height:6px;fill:none;stroke:currentColor;stroke-width:1.6}
+#exportMenu{position:fixed;inset:auto;top:56px;right:12px;margin:0;width:320px;max-height:calc(100dvh - 72px);overflow:auto;padding:0;
+  border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--text);box-shadow:var(--shadow)}
+#exportMenu .popover-body{padding:14px 16px;display:grid;gap:10px}
+#exportMenu h2{font-size:13px;margin:0}
+#export kbd{color:inherit}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<script>let t='dark';try{t=JSON.parse(localStorage.getItem('overlay-studio.theme'))??'dark'}catch{}if(t==='light'||t==='dark')document.documentElement.dataset.theme=t</script></head>
+<body>
+<div class="app" id="app">
+<header class="toolbar">
+  <div class="brand"><span class="mark" aria-hidden="true"><i></i></span><span class="brand-name">Overlay Studio</span></div>
+  <span class="divider" aria-hidden="true"></span>
+  <div class="title"><h1 id="deviceName">Device</h1><span class="badge" id="editedBadge" hidden>Edited</span></div>
+  <div class="segmented" role="group" aria-label="Orientation">
+    <button id="portrait" type="button" aria-pressed="true">Portrait</button>
+    <button id="landscape" type="button" aria-label="Landscape Left" aria-pressed="false" title="Top of the device on the left"><span class="long">Landscape </span>Left</button>
+    <button id="right" type="button" aria-label="Landscape Right" aria-pressed="false" title="Top of the device on the right"><span class="long">Landscape </span>Right</button>
+  </div>
+  <button class="icon-button" id="appearance" type="button" title="Appearance: System"><svg viewBox="0 0 16 16" aria-hidden="true"><g id="iconSystem"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor"/></g><g id="iconLight" hidden><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1 1M11.6 11.6l1 1M3.4 12.6l1-1M11.6 4.4l1-1"/></g><g id="iconDark" hidden><path d="M13 9.5A5.5 5.5 0 1 1 6.5 3a4.5 4.5 0 0 0 6.5 6.5z"/></g></svg><span class="sr-only" id="appearanceLabel">Appearance: System</span></button>
+  <button class="prominent" id="toolbarExport" type="button" popovertarget="exportMenu" aria-haspopup="dialog" title="Export options">Export <svg class="chevron" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4"/></svg></button>
+</header>
+
+<div id="exportMenu" popover aria-labelledby="h-export">
+  <div class="popover-body">
+    <h2 id="h-export">Export</h2>
+    <fieldset class="formats" style="border:0;margin:0;padding:0"><legend class="sr-only">Format</legend>
+      <label><input type="radio" name="format" value="png" checked><span>PNG</span><small>Transparent overlay in the current orientation.</small></label>
+      <label><input type="radio" name="format" value="svg"><span>SVG</span><small>Vector frame you can edit in a design tool.</small></label>
+      <label><input type="radio" name="format" value="bundle"><span>Unity Bundle</span><small>Portrait overlay and a matching .device file, zipped.</small></label>
+      <label><input type="radio" name="format" value="device"><span>.device File</span><small>Screen, safe areas and cutouts for Device Simulator.</small></label>
+    </fieldset>
+    <label class="check" id="guideRow"><input id="printGuide" type="checkbox">Include safe-area guide</label>
+    <div id="unityFields" hidden>
+      <div class="grid2">
+        <label class="field" style="grid-column:1/-1"><span>Device name</span><input id="friendlyName" type="text" autocomplete="off"></label>
+        <label class="field"><span>Pixel density</span><span class="unit" data-unit="ppi"><input id="ppi" type="number" min="50" max="2000"></span></label>
+      </div>
+      <p class="note" id="ppiNote" style="margin-top:6px"></p>
+    </div>
+    <button class="prominent" id="export" type="button">Export PNG <kbd>⌘E</kbd></button>
+    <p class="note" id="feedback" role="status"></p>
+    <p class="note">Unity rotates a portrait overlay for you. Put the PNG next to the <code>.device</code> file. <a href="https://docs.unity.com/en-us/engine/6000.0/manual/platform-specific/cross-platform-features/device-simulator/adding-a-device" target="_blank" rel="noopener">Unity setup</a></p>
+  </div>
+</div>
+
+<aside class="inspector" aria-label="Overlay settings">
+  <section class="section" aria-labelledby="h-device">
+    <h2 id="h-device">Device</h2>
+    <label class="field"><span>Brand</span><select id="brand"></select></label>
+    <label class="field"><span>Device</span><select id="device"></select></label>
+    <label class="field" id="modeRow"><span>Display mode</span><select id="mode"></select></label>
+    <div class="row edit-actions">
+      <button id="editData" type="button">Edit</button>
+      <span class="grow"></span>
+      <button id="cancelEdit" type="button" hidden>Cancel</button>
+      <button id="saveEdit" class="prominent" type="button" hidden>Save</button>
+    </div>
+    <p class="note" id="editNote"></p>
+    <button id="restoreData" type="button" hidden>Restore Original Data</button>
+  </section>
+
+  <fieldset id="deviceData" class="data" disabled>
+  <legend class="sr-only">Device data</legend>
+  <section class="section" aria-labelledby="h-screen">
+    <h2 id="h-screen">Screen</h2>
+    <div class="grid2">
+      <label class="field"><span>Width</span><span class="unit" data-unit="px"><input data-field="width" type="number" min="1" max="8192"></span></label>
+      <label class="field"><span>Height</span><span class="unit" data-unit="px"><input data-field="height" type="number" min="1" max="8192"></span></label>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="h-corners">
+    <h2 id="h-corners">Corners <span class="value" id="radiusLabel"></span></h2>
+    <div class="grid2" id="corners">
+      <label class="field"><span>Top Left</span><span class="unit" data-unit="px"><input data-field="corners.0" type="number" min="0" max="8192"></span></label>
+      <label class="field"><span>Top Right</span><span class="unit" data-unit="px"><input data-field="corners.1" type="number" min="0" max="8192"></span></label>
+      <label class="field"><span>Bottom Left</span><span class="unit" data-unit="px"><input data-field="corners.3" type="number" min="0" max="8192"></span></label>
+      <label class="field"><span>Bottom Right</span><span class="unit" data-unit="px"><input data-field="corners.2" type="number" min="0" max="8192"></span></label>
+    </div>
+    <div class="row"><p class="note" id="curveNote"></p><button id="resetCorners" type="button">Reset</button></div>
+  </section>
+
+  <section class="section" aria-labelledby="h-safe">
+    <h2 id="h-safe">Safe Area <span class="value">px</span></h2>
+    <div class="cross">
+      <label class="t"><span class="sr-only">Top inset</span><input data-field="insets.0" type="number" min="0" max="8192"></label>
+      <label class="l"><span class="sr-only">Left inset</span><input data-field="insets.3" type="number" min="0" max="8192"></label>
+      <span class="glyph" aria-hidden="true"></span>
+      <label class="r"><span class="sr-only">Right inset</span><input data-field="insets.1" type="number" min="0" max="8192"></label>
+      <label class="b"><span class="sr-only">Bottom inset</span><input data-field="insets.2" type="number" min="0" max="8192"></label>
+    </div>
+    <p class="note">Each landscape orientation keeps its own safe area.</p>
+  </section>
+
+  <section class="section" aria-labelledby="h-cutout">
+    <h2 id="h-cutout">Cutout</h2>
+    <label class="field"><span>Shape</span><select id="shape"><option value="none">None</option><option value="notch">Notch</option><option value="pill">Pill</option><option value="hole">Punch Hole</option><option value="rect">Rectangle</option></select></label>
+    <label class="check" id="alignRow"><input id="centerCut" type="checkbox" checked>Keep centered</label>
+    <div class="grid2" id="cutout">
+      <label class="field"><span>X</span><span class="unit" data-unit="px"><input data-field="cutout.x" type="number"></span></label>
+      <label class="field"><span>Y</span><span class="unit" data-unit="px"><input data-field="cutout.y" type="number"></span></label>
+      <label class="field"><span>Width</span><span class="unit" data-unit="px"><input data-field="cutout.w" type="number"></span></label>
+      <label class="field"><span>Height</span><span class="unit" data-unit="px"><input data-field="cutout.h" type="number"></span></label>
+    </div>
+    <p class="note" id="cutNote"></p>
+  </section>
+
+  <section class="section" aria-labelledby="h-bezel">
+    <h2 id="h-bezel">Bezel</h2>
+    <div class="grid2">
+      <label class="field"><span>Sides</span><span class="unit" data-unit="px"><input id="bezelSide" type="number" min="0" max="1024"></span></label>
+      <label class="field"><span>Top &amp; bottom</span><span class="unit" data-unit="px"><input id="bezelEnd" type="number" min="0" max="1024"></span></label>
+    </div>
+    <div class="row"><p class="note" id="bezelNote"></p><button id="resetBezel" type="button">Reset</button></div>
+  </section>
+  </fieldset>
+
+  <section class="section" aria-labelledby="h-frame">
+    <h2 id="h-frame">Frame Style</h2>
+    <label class="field"><span>Color</span><input id="color" type="color" value="#151515"></label>
+    <div class="inline"><label class="check"><input id="edge" type="checkbox" checked>Edge highlight</label><label class="sr-only" for="edgeColor">Edge highlight color</label><input id="edgeColor" type="color" value="#f7f7f7"></div>
+    <div class="grid2"><label class="field"><span>Edge width</span><span class="unit" data-unit="px"><input id="edgeWidth" type="number" min="1" max="64" value="6"></span></label></div>
+  </section>
+  <p class="credit">Measurements from <a href="https://safearea.info/" target="_blank" rel="noopener">SafeArea.info</a>. Body sizes from Wikipedia’s iPhone and iPad model lists.</p>
+
+</aside>
+
+<main class="canvas" aria-label="Preview">
+  <div class="stage" id="stage">
+    <div class="preview" id="preview"><canvas id="canvas" role="img" aria-label="Device overlay preview"></canvas></div>
+    <svg class="dims" id="dims" aria-hidden="true"></svg>
+    <div class="float top" role="toolbar" aria-label="Canvas options">
+      <div class="segmented" id="foldBar" role="group" aria-label="Fold" hidden>
+        <button id="foldClosed" type="button" aria-pressed="false">Folded</button>
+        <button id="foldOpen" type="button" aria-pressed="true">Open</button>
+      </div>
+      <span class="sep" id="foldSep" hidden></span>
+      <label class="switch"><input id="guides" type="checkbox" role="switch" checked>Safe Area</label>
+      <span class="sep"></span>
+      <label class="switch"><input id="measure" type="checkbox" role="switch" checked>Measurements</label>
+    </div>
+    <div class="float bottom" role="toolbar" aria-label="Zoom and rotation">
+      <button class="tool" id="zoomOut" type="button" aria-label="Zoom Out" title="Zoom Out (−)"><svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M12.5 12.5l4.5 4.5M6 8.5h5"/></svg></button>
+      <button class="tool" id="zoomIn" type="button" aria-label="Zoom In" title="Zoom In (+)"><svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M12.5 12.5l4.5 4.5M6 8.5h5M8.5 6v5"/></svg></button>
+      <button class="tool" id="zoomFit" type="button" aria-label="Zoom to Fit" title="Zoom to Fit (0)"><svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M12.5 12.5l4.5 4.5M6.5 6.5l4 4M10.5 6.5l-4 4"/></svg></button>
+      <span class="sep"></span>
+      <button class="tool" id="rotateLeft" type="button" aria-label="Rotate Left" title="Rotate Left"><svg viewBox="0 0 20 20"><rect x="5" y="7" width="9" height="10" rx="1.5"/><path d="M4 9V5.5A2.5 2.5 0 016.5 3H10M8 1l2 2-2 2"/></svg></button>
+      <button class="tool" id="rotateRight" type="button" aria-label="Rotate Right" title="Rotate Right"><svg viewBox="0 0 20 20"><rect x="6" y="7" width="9" height="10" rx="1.5"/><path d="M16 9V5.5A2.5 2.5 0 0013.5 3H10M12 1l-2 2 2 2"/></svg></button>
+      <span class="sep"></span>
+      <input class="zoom-range" id="zoomRange" type="range" min="-2" max="2" step="0.01" value="0" aria-label="Zoom">
+      <span class="zoom-value" id="zoomValue">Fit</span>
+    </div>
+  </div>
+  <div class="statusbar">
+    <output id="dimensions"></output>
+    <span class="grow"></span>
+    <span id="sourceStatus" role="status"></span>
+    <button id="applyUpdate" type="button" hidden>Load Update</button>
+    <a id="sourceLink" target="_blank" rel="noopener">View Source</a>
+  </div>
+</main>
+
+
+
+
+</div>

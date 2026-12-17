@@ -1,0 +1,1297 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const clone = value => structuredClone(value);
+// Settings live in localStorage. Where the browser blocks it, they last
+// until the page is closed.
+const memory = new Map();
+const store = {
+  get(key, fallback) {
+    try { const v = localStorage.getItem('overlay-studio.' + key); return v === null ? fallback : JSON.parse(v); }
+    catch { return memory.has(key) ? clone(memory.get(key)) : fallback; }
+  },
+  set(key, value) {
+    try { localStorage.setItem('overlay-studio.' + key, JSON.stringify(value)); }
+    catch { memory.set(key, clone(value)); }
+  }
+};
+
+const BRANDS = ['Apple','Samsung','Google','vivo','OPPO'];
+const FALLBACK_PPI = {iPhone:460,iPad:264};
+
+const presets = [
+  ...presetCatalog.map(device => ({...device, brand:'Apple', ...(device.id === 'iphone-duo' ? {fold:'duo'} : {})})),
+  ...androidCatalog,
+  ...foldableCatalog
+];
+const catalog = new Map(presets.map(device => [device.id, {...device}]));
+const pixelPresets = new Map(presets.map(device => [device.id,device.modes]));
+const isApple = device => (device.brand ?? 'Apple') === 'Apple';
+const orientations = ['portrait','landscape','right'];
+const FORMATS = {png:'Export PNG', svg:'Export SVG', bundle:'Export Unity Bundle', device:'Export .device'};
+
+let selected = catalog.has(store.get('device')) ? store.get('device') : 'iphone-17-pro';
+let orientation = 'portrait';
+let modes = [];
+let drafts = {};
+let model;
+let request = 0;
+let frame;
+let fetchTimer;
+
+/* ---------- Device picker ---------- */
+
+const brandOf = id => catalog.has(id) ? catalog.get(id).brand ?? 'Apple' : null;
+
+function fillBrands() {
+  $('brand').replaceChildren(...BRANDS.map(brand => new Option(brand, brand)));
+  $('brand').value = brandOf(selected);
+}
+
+// The device list shows one brand at a time, grouped by family.
+function fillDevices() {
+  const select = $('device');
+  const brand = $('brand').value;
+  const groups = new Map();
+  for (const device of catalog.values()) {
+    if ((device.brand ?? 'Apple') !== brand) continue;
+    if (!groups.has(device.category)) groups.set(device.category, []);
+    groups.get(device.category).push(device);
+  }
+  select.replaceChildren();
+  for (const [category, devices] of groups) {
+    const group = document.createElement('optgroup');
+    group.label = category;
+    for (const device of devices) group.append(new Option(device.name + (hasOverride(device.id) ? ' (edited)' : ''), device.id));
+    select.append(group);
+  }
+  select.value = selected;
+}
+
+function selectDevice(id) {
+  if (!catalog.has(id) || editing) return;
+  selected = id;
+  store.set('device', id);
+  const lastByBrand = store.get('lastByBrand', {});
+  lastByBrand[brandOf(id)] = id;
+  store.set('lastByBrand', lastByBrand);
+  if ($('brand').value !== brandOf(id)) { $('brand').value = brandOf(id); fillDevices(); }
+  $('device').value = id;
+  loadDevice();
+}
+$('device').addEventListener('change', () => selectDevice($('device').value));
+$('brand').addEventListener('change', () => {
+  const brand = $('brand').value;
+  const lastByBrand = store.get('lastByBrand', {});
+  lastByBrand[brandOf(selected)] = selected;
+  store.set('lastByBrand', lastByBrand);
+  const remembered = lastByBrand[brand];
+  const first = [...catalog.values()].find(device => (device.brand ?? 'Apple') === brand);
+  fillDevices();
+  selectDevice(brandOf(remembered) === brand ? remembered : first.id);
+});
+
+/* ---------- Editing device data ---------- */
+
+// Saved edits: overrides[deviceId][modeName] = {portrait, landscapeInsets, rightInsets, bezel}
+let editing = false;
+const overrides = () => store.get('overrides', {});
+function hasOverride(id, modeName) {
+  const entry = overrides()[id];
+  return Boolean(entry && (modeName ? entry[modeName] : Object.keys(entry).length));
+}
+function setEditing(on) {
+  editing = on;
+  $('deviceData').disabled = !on;
+  $('editData').hidden = on;
+  $('saveEdit').hidden = $('cancelEdit').hidden = !on;
+  $('brand').disabled = $('device').disabled = $('mode').disabled = on;
+  showEditState();
+  showFoldBar();
+  if (on) $('deviceData').querySelector('input:not(:disabled)')?.focus();
+}
+function showEditState() {
+  const mode = currentMode();
+  const saved = Boolean(mode) && hasOverride(selected, mode.name);
+  $('editedBadge').hidden = !saved;
+  $('restoreData').hidden = editing || !saved;
+  $('editNote').textContent = editing
+    ? 'Change the screen, corners, safe area, cutout or bezel, then save.'
+    : saved ? 'Using your saved edits for this display mode.'
+    : catalog.get(selected)?.estimated ? 'Corners, camera hole and safe area are estimates. Check them against your device.'
+    : 'Original measurements.';
+}
+$('editData').addEventListener('click', () => setEditing(true));
+$('cancelEdit').addEventListener('click', () => { setEditing(false); loadMode(true); });
+$('saveEdit').addEventListener('click', () => {
+  const mode = currentMode();
+  const all = overrides();
+  all[selected] ??= {};
+  all[selected][mode.name] = {
+    portrait: clone(drafts.portrait),
+    landscapeInsets: [...drafts.landscape.insets],
+    rightInsets: [...drafts.right.insets],
+    bezel: {side: Number($('bezelSide').value) || 0, end: Number($('bezelEnd').value) || 0}
+  };
+  store.set('overrides', all);
+  setEditing(false);
+  fillDevices();
+  showEditState();
+  setSource(`Saved your edits to ${catalog.get(selected).name}, ${mode.name}.`);
+});
+$('restoreData').addEventListener('click', () => {
+  const mode = currentMode();
+  const all = overrides();
+  if (all[selected]) {
+    delete all[selected][mode.name];
+    if (!Object.keys(all[selected]).length) delete all[selected];
+    store.set('overrides', all);
+  }
+  fillDevices();
+  loadMode(true);
+  setSource('Restored the original measurements.');
+});
+
+/* ---------- Geometry ---------- */
+
+const cutFields = Object.fromEntries(
+  [...$('cutout').querySelectorAll('input')].map(input => [input.dataset.field.split('.')[1],input])
+);
+
+function rotated(screen, left) {
+  const rotateEdges = ([a,b,c,d]) => left ? [b,c,d,a] : [d,a,b,c];
+  const rotateRect = ([x,y,w,h]) => left
+    ? [y,screen.width-x-w,h,w] : [screen.height-y-h,x,h,w];
+  return {
+    width:screen.height, height:screen.width,
+    corners:rotateEdges(screen.corners), insets:rotateEdges(screen.insets),
+    cutout:rotateCutout(screen, left), occlusions:screen.occlusions.map(rotateRect)
+  };
+}
+
+// SafeArea.info lists a front camera as a square reserved region. Draw it as
+// a punch hole; the other reserved regions are system areas, not hardware,
+// so they are only written to the .device file.
+function cameraAsHole(screen) {
+  if (screen.cutout.shape !== 'none') return;
+  const index = screen.occlusions.findIndex(([, , w, h]) => Math.abs(w-h) <= 2);
+  if (index < 0) return;
+  const [[x,y,w,h]] = screen.occlusions.splice(index, 1);
+  screen.cutout = {shape:'hole', x, y, w, h};
+}
+
+function defaultBezel(mode) {
+  const measured = mode.portrait.bezel;
+  if (measured) return measured;
+  const estimate = Math.max(9, Math.round(Math.min(mode.portrait.width, mode.portrait.height)*.05));
+  return {side:estimate, end:estimate};
+}
+function setBezel(mode) {
+  const {side, end} = defaultBezel(mode);
+  $('bezelSide').value = side;
+  $('bezelEnd').value = end;
+  showBezel();
+}
+function showBezel() {
+  const mode = currentMode();
+  if (!mode) return;
+  const {side, end} = defaultBezel(mode);
+  const body = mode.portrait.body;
+  const edited = Number($('bezelSide').value) !== side || Number($('bezelEnd').value) !== end;
+  $('resetBezel').disabled = !edited;
+  $('bezelNote').textContent = edited ? 'Custom bezel.'
+    : !body ? 'Estimated. This device has no size on record.'
+    : mode.portrait.bezel?.even ? `Even on all sides, from the thinner border of the ${body[0]} × ${body[1]} mm folded body.`
+    : `From the device’s ${body[0]} × ${body[1]} mm body${body[2] ? ' (closed width estimated)' : ''}.`;
+}
+
+function currentMode() { return modes[Number($('mode').value)] ?? modes[0]; }
+
+function buildDrafts(mode) {
+  const saved = savedDrafts(mode);
+  if (saved) return saved;
+  const portrait = clone(mode.portrait);
+  const left = rotated(portrait, true);
+  const right = rotated(portrait, false);
+  if (mode.landscape) {
+    // SafeArea.info names orientations the UIKit way: its "Landscape Left"
+    // has the top of the device on the right, which is this app's "right".
+    right.insets = [...mode.landscape.insets];
+    const [top,r,bottom,l] = right.insets;
+    left.insets = [top,l,bottom,r];
+  }
+  for (const draft of [portrait,left,right]) cameraAsHole(draft);
+  return {portrait,landscape:left,right};
+}
+
+function loadMode(resetBezel) {
+  const mode = currentMode();
+  drafts = buildDrafts(mode);
+  const edited = Boolean(overrides()[selected]?.[mode.name]);
+  const {shape,x,w} = drafts.portrait.cutout;
+  $('centerCut').checked = shape === 'none' || Math.abs(2*x+w-drafts.portrait.width) <= 1;
+  if (resetBezel) setBezel(mode);
+  const savedBezel = edited && overrides()[selected][mode.name].bezel;
+  if (resetBezel && savedBezel) {
+    $('bezelSide').value = savedBezel.side;
+    $('bezelEnd').value = savedBezel.end;
+    showBezel();
+  }
+  showEditState();
+  showFoldBar();
+  delete $('stage').dataset.state;
+  refreshUnityDefaults();
+  showOrientation();
+}
+
+function showOrientation() {
+  model = drafts[orientation];
+  for (const id of orientations) $(id).setAttribute('aria-pressed', String(id === orientation));
+  for (const input of document.querySelectorAll('[data-field]')) {
+    if (input === document.activeElement) continue;
+    const [group,key] = input.dataset.field.split('.');
+    input.value = key === undefined ? model[group] : model[group][key];
+  }
+  $('shape').value = model.cutout.shape;
+  $('rotateLeft').disabled = orientation === 'landscape';
+  $('rotateRight').disabled = orientation === 'right';
+  resetView();
+  refreshCutout();
+  schedule();
+}
+
+// Only the safe-area guides are orientation-specific. All views share a
+// single physical screen, including edits made from either landscape view.
+function syncGeometry() {
+  const portrait = orientation === 'portrait' ? model : rotated(model, orientation === 'right');
+  for (const id of orientations) {
+    if (id === orientation) continue;
+    const next = id === 'portrait' ? portrait : rotated(portrait, id === 'landscape');
+    drafts[id] = {...next, insets:drafts[id].insets};
+  }
+}
+
+function placeCutout() {
+  const c = model.cutout;
+  if (c.shape === 'none') return;
+  const portrait = orientation === 'portrait';
+  c.w = Math.min(model.width,Math.max(1,c.w));
+  c.h = Math.min(model.height,Math.max(1,c.h));
+  const maxX = model.width-c.w;
+  const maxY = model.height-c.h;
+  c.x = Math.max(0,Math.min(maxX,c.x));
+  c.y = Math.max(0,Math.min(maxY,c.y));
+  if ($('centerCut').checked) {
+    if (portrait) c.x = Math.floor(maxX/2);
+    else c.y = orientation === 'landscape' ? Math.ceil(maxY/2) : Math.floor(maxY/2);
+  }
+  if (c.shape === 'notch') {
+    if (portrait) c.y = 0;
+    else c.x = orientation === 'right' ? maxX : 0;
+  }
+}
+
+function refreshCutout() {
+  const c = model.cutout;
+  const portrait = orientation === 'portrait';
+  const notch = c.shape === 'notch';
+  $('alignRow').hidden = $('cutout').hidden = c.shape === 'none';
+  cutFields.x.disabled = portrait ? $('centerCut').checked : notch;
+  cutFields.y.disabled = portrait ? notch : $('centerCut').checked;
+  const limits = {x:model.width-c.w, y:model.height-c.h, w:model.width, h:model.height};
+  for (const [key,input] of Object.entries(cutFields)) {
+    input.min = key === 'w' || key === 'h' ? 1 : 0;
+    input.max = Math.max(0,limits[key]);
+    if (input !== document.activeElement) input.value = c[key];
+  }
+  const edge = portrait ? 'top' : orientation === 'right' ? 'right' : 'left';
+  const notes = [];
+  if (c.shape !== 'none') notes.push(notch
+    ? `Attached to the ${edge} edge. Turn off centering to move it along that edge.`
+    : 'Measured from the top-left corner of the screen.');
+  if (model.occlusions.length) notes.push('System reserved areas aren’t drawn. They’re included in the .device file.');
+  $('cutNote').textContent = notes.join(' ');
+}
+
+function updateGeometry() {
+  placeCutout();
+  syncGeometry();
+  refreshCutout();
+  drafts.edited = true;
+  schedule();
+}
+
+function setModes(entries, preserveName) {
+  modes = entries;
+  $('mode').replaceChildren(...entries.map((entry,i)=>new Option(entry.name,String(i))));
+  const matching = entries.findIndex(entry=>entry.name===preserveName);
+  $('mode').value = String(Math.max(0,matching));
+  $('modeRow').hidden = entries.length < 2;
+}
+
+/* ---------- Loading device data ---------- */
+
+function setSource(text) { $('sourceStatus').textContent = text; }
+function setExportEnabled(on) { $('export').disabled = !on; }
+
+function loadDevice() {
+  clearTimeout(fetchTimer);
+  const token = ++request;
+  const device = catalog.get(selected);
+  const link = $('sourceLink');
+  $('deviceName').textContent = device.name;
+  $('applyUpdate').hidden = true;
+  $('feedback').textContent = '';
+  link.href = device.source ?? origin + device.id;
+  link.textContent = device.source ? 'View Specs' : 'View Source';
+  if (!isApple(device)) {
+    // SafeArea.info covers Apple only; these come with the page.
+    setModes(device.modes);
+    loadMode(true);
+    setSource('Screen and body size from GSMArena · corners and camera estimated');
+    setExportEnabled(true);
+    return;
+  }
+  const cached = device.modes?.length;
+  if (cached) {
+    setModes(device.modes);
+    loadMode(true);
+    setSource('SafeArea.info preset · checking for updates…');
+    setExportEnabled(true);
+  } else {
+    setSource('Loading measurements…');
+    $('stage').dataset.state = 'loading';
+    setExportEnabled(false);
+  }
+  fetchLive(device, token, cached);
+}
+
+async function fetchLive(device, token, cached) {
+  try {
+    const response = await fetch(origin + device.id + '.md', {signal:AbortSignal.timeout(7000)});
+    if (!response.ok) throw new Error('Device data unavailable');
+    const text = await response.text();
+    if (request !== token) return;
+    const entries = deviceModes(text, pixelPresets.get(device.id));
+    if (!entries.length) throw new Error('Device format unsupported');
+    const ppi = Number(text.match(/\|\s*Pixel density\s*\|\s*([\d.]+)\s*ppi/)?.[1]);
+    if (ppi) device.ppi = ppi;
+    // Body sizes aren't on SafeArea.info: keep the measured bezel per mode.
+    for (const entry of entries) {
+      const saved = pixelPresets.get(device.id)?.find(mode => mode.name === entry.name)?.portrait;
+      if (saved?.bezel) { entry.portrait.bezel = saved.bezel; entry.portrait.body = saved.body; }
+    }
+    const changed = !cached || JSON.stringify(entries) !== JSON.stringify(device.modes);
+    device.modes = entries;
+    if (changed) {
+      if (!cached || !drafts.edited) {
+        setModes(entries, currentMode()?.name);
+        loadMode(!cached);
+      } else {
+        // Keep edits made while the request was in flight; offer the update.
+        setSource('Newer measurements are available.');
+        $('applyUpdate').hidden = false;
+        return;
+      }
+    }
+    refreshUnityDefaults();
+    setSource('Live measurements from SafeArea.info');
+  } catch {
+    if (request !== token) return;
+    if (!cached) $('stage').dataset.state = 'unavailable';
+    setSource(cached ? 'Saved snapshot from SafeArea.info' : 'Measurements unavailable. Choose another device.');
+  } finally {
+    if (request === token) setExportEnabled(Boolean(device.modes?.length) && $('stage').dataset.state === undefined);
+  }
+}
+
+$('applyUpdate').addEventListener('click', () => {
+  const device = catalog.get(selected);
+  setModes(device.modes, currentMode()?.name);
+  loadMode(false);
+  $('applyUpdate').hidden = true;
+  setSource('Live measurements from SafeArea.info');
+});
+
+/* ---------- Drawing ---------- */
+
+function frameOptions() {
+  const px = (id, min, max, fallback) => Math.min(max, Math.max(min, Math.round(Number($(id).value) || fallback)));
+  return {
+    side: px('bezelSide', 0, 1024, 0),
+    end: px('bezelEnd', 0, 1024, 0),
+    color: $('color').value,
+    edge: $('edge').checked ? $('edgeColor').value : null,
+    edgeWidth: px('edgeWidth', 1, 64, 6)
+  };
+}
+
+// Bezels as [top, right, bottom, left] for an orientation. "Side" and
+// "top & bottom" are measured on the device held in portrait.
+function bezels(orient, options = frameOptions()) {
+  const {side, end} = options;
+  return orient === 'portrait' ? [end, side, end, side] : [side, end, side, end];
+}
+
+function size(m, orient = orientation, options = frameOptions()) {
+  const [t, r, b, l] = bezels(orient, options);
+  return {bezels:[t, r, b, l], left:l, top:t, width:m.width+l+r, height:m.height+t+b};
+}
+
+// Outer corners follow the display corners plus the bezel. Displays with
+// square corners (home-button models) get a typical body radius instead.
+function bodyCorners(m, [t, r, b, l]) {
+  const radii = effectiveRadii(m);
+  const adjacent = [[t,l],[t,r],[b,r],[b,l]];
+  const outerW = m.width + l + r, outerH = m.height + t + b;
+  const typical = Math.round(Math.min(outerW, outerH) * (catalog.get(selected)?.category === 'iPad' ? .055 : .12));
+  // Some bodies are squarer than the display plus its bezel: use the
+  // measured body radius, scaled with any change to the bezel.
+  const portrait = currentMode()?.portrait;
+  const measured = portrait?.bodyRadius;
+  const base = measured && Math.min(portrait.bezel.side, portrait.bezel.end);
+  return radii.map((radius, i) => {
+    const bezel = Math.min(...adjacent[i]);
+    if (!bezel) return radius;
+    if (measured) return Math.max(radius, Math.round(measured*bezel/base));
+    return radius > 0 ? radius + bezel : typical;
+  });
+}
+
+function resetRadii() {
+  const mode = currentMode();
+  if (orientation === 'portrait') return [...mode.portrait.corners];
+  return rotated(mode.portrait,orientation === 'landscape').corners;
+}
+
+$('resetCorners').addEventListener('click',()=>{
+  model.corners = resetRadii();
+  syncGeometry();
+  drafts.edited = true;
+  showOrientation();
+});
+
+function cornerCurve(m, radii) {
+  const profile = displayCurves[catalog.get(selected)?.curve];
+  // Oversized manual radii need circular arcs so adjacent corners never overlap.
+  if (!profile || Math.max(...radii)*3.2 > Math.min(m.width,m.height)) return null;
+  return profile;
+}
+
+function effectiveRadii(m) {
+  const limit = Math.floor(Math.min(m.width,m.height)/2);
+  return m.corners.map(radius => Math.max(0, Math.min(radius,limit)));
+}
+
+function showRadii() {
+  const radii = effectiveRadii(model);
+  $('radiusLabel').textContent = new Set(radii).size === 1 ? radii[0]+' px' : 'Mixed';
+  const defaults = resetRadii();
+  const modified = model.corners.some((value,i)=>value!==defaults[i]);
+  const limited = model.corners.some((value,i)=>value!==radii[i]);
+  $('resetCorners').disabled = !modified;
+  const mode = currentMode();
+  let note = 'Circular corners.';
+  if (limited) note = 'Limited to half the shorter edge.';
+  else if (mode.portrait.needsRadius && !modified) note = 'Radius unavailable. Enter values in px.';
+  else if (!Math.max(...radii)) note = 'Square display.';
+  else if (cornerCurve(model, radii)) {
+    note = 'Traced from the device’s display contour.';
+    if (!modified && selected === 'iphone-x' && mode.portrait.width === 960) note = 'Scaled iPhone X contour.';
+  } else if (selected === 'iphone-duo') note = 'Circular approximation.';
+  else if (!modified && mode.cornerSource) note = `From the ${mode.cornerSource}`;
+  else if (!modified && !isApple(catalog.get(selected))) note = 'Estimated. This maker doesn’t publish a display corner radius.';
+  $('curveNote').textContent = note;
+}
+
+// Trace the display in screen pixels. Mirror the measured half-curve on each
+// side of the diagonal, then rotate it around the four screen corners.
+// Returns a description that both the canvas and the SVG export can draw.
+function screenOutline(m, ox, oy = ox) {
+  const {width, height} = m;
+  const radii = effectiveRadii(m);
+  const curve = cornerCurve(m, radii);
+  if (!curve) return {rect:[ox,oy,width,height,radii]};
+  const points = [];
+  const steps = curve.insets.length - 1;
+  const corners = [[0,0],[width,0],[width,height],[0,height]];
+  const axes = [[1,0],[0,1],[-1,0],[0,-1]];
+  corners.forEach(([x,y],i)=>{
+    const [dx,dy] = axes[i];
+    const radius = radii[i];
+    if (radius === 0) { points.push([ox+x,oy+y]); return; }
+    for (let step=-steps;step<=steps;step++) {
+      const inset = curve.insets[Math.abs(step)] * radius / curve.radius;
+      const offset = step * radius / 20;
+      const u = inset + Math.max(0,offset);
+      const v = inset + Math.max(0,-offset);
+      points.push([ox+x+u*dx-v*dy,oy+y+u*dy+v*dx]);
+    }
+  });
+  return {points};
+}
+
+function outlinePath(outline) {
+  const path = new Path2D();
+  if (outline.rect) path.roundRect(...outline.rect);
+  else { outline.points.forEach(([x,y],i)=> i ? path.lineTo(x,y) : path.moveTo(x,y)); path.closePath(); }
+  return path;
+}
+
+function cutoutShape(m, orient) {
+  const {shape,x,y,w,h} = m.cutout;
+  if (shape === 'none' || w <= 0 || h <= 0) return null;
+  const radius = Math.min(w,h)/2;
+  const r = radius*.55;
+  const notch = {portrait:[0,0,r,r], landscape:[0,r,r,0], right:[r,0,0,r]}[orient];
+  const radii = shape === 'notch' ? notch : shape === 'rect' ? [0,0,0,0] : [radius,radius,radius,radius];
+  return {x,y,w,h,radii};
+}
+
+// A notch hangs from the bezel: rounded lower corners and small curved
+// shoulders where it meets the screen edge. Other cutouts are rounded boxes.
+function cutoutD(m, orient, ox, oy) {
+  const cut = cutoutShape(m, orient);
+  if (!cut) return null;
+  if (m.cutout.shape !== 'notch') return roundRectD(ox+cut.x, oy+cut.y, cut.w, cut.h, cut.radii);
+  const {x, y, w, h} = cut;
+  // Which screen edge the notch hangs from.
+  const edge = y <= 1 ? 'top' : x <= 1 ? 'left' : x + w >= m.width - 1 ? 'right' : y + h >= m.height - 1 ? 'bottom' : (w >= h ? 'top' : 'left');
+  const across = edge === 'top' || edge === 'bottom';
+  const L = across ? w : h, D = across ? h : w;          // length along the edge, depth into the screen
+  const R = Math.min(D*.65, L/2), e = Math.min(D*.2, L*.08);
+  // Local (u along the edge, v into the screen) to screen, as a rotation.
+  const at = {
+    top:    (u,v) => [x+u, y+v],
+    bottom: (u,v) => [x+L-u, y+D-v],
+    left:   (u,v) => [x+v, y+L-u],
+    right:  (u,v) => [x+D-v, y+u]
+  }[edge];
+  const P = (u,v) => { const [px,py] = at(u,v); return `${num(ox+px)} ${num(oy+py)}`; };
+  const A = (r, sweep, u, v) => `A${num(r)} ${num(r)} 0 0 ${sweep} ${P(u,v)}`;
+  return `M${P(-e,-2)}L${P(-e,0)}${A(e,1,0,e)}L${P(0,D-R)}${A(R,0,R,D)}L${P(L-R,D)}${A(R,0,L,D-R)}L${P(L,e)}${A(e,1,L+e,0)}L${P(L+e,-2)}Z`;
+}
+
+// The front camera at the right end of a Dynamic Island (portrait), which
+// turns with the device. Returns its centre and radius in screen pixels.
+function islandLens(m, orient) {
+  const cut = cutoutShape(m, orient);
+  if (!cut || m.cutout.shape !== 'pill') return null;
+  const {x, y, w, h} = cut;
+  const short = Math.min(w, h), r = short*.36;
+  if (w >= h) return {cx: orient === 'right' ? x + short/2 : x + w - short/2, cy: y + h/2, r, short};
+  return {cx: x + w/2, cy: orient === 'right' ? y + h - short/2 : y + short/2, r, short};
+}
+
+// The body, and the body inset by the edge highlight, as outlines.
+function frameOutlines(m, sz, options) {
+  if (!sz.bezels.some(Boolean)) return null;
+  const corners = bodyCorners(m, sz.bezels);
+  const body = screenOutline({width:sz.width, height:sz.height, corners}, 0, 0);
+  const e = options.edge ? Math.min(options.edgeWidth, Math.floor(Math.min(sz.width, sz.height)/2) - 1) : 0;
+  const inner = e > 0
+    ? screenOutline({width:sz.width-2*e, height:sz.height-2*e, corners:corners.map(c => Math.max(0, c-e))}, e, e)
+    : null;
+  return {body, inner};
+}
+
+function paint(canvas, scale, {m = model, orient = orientation, guide = false, guideColor = '#ff9f0a', options = frameOptions(), regions = null} = {}) {
+  const sz = size(m, orient, options);
+  const {left:bx, top:by, width, height} = sz;
+  canvas.width = Math.max(1, Math.round(width*scale));
+  canvas.height = Math.max(1, Math.round(height*scale));
+  const ctx = canvas.getContext('2d');
+  ctx.scale(canvas.width/width,canvas.height/height);
+  const {width:w,height:h,insets} = m;
+  const screen = outlinePath(screenOutline(m, bx, by));
+  // Body first, then the frame inside the edge highlight, then cut the screen out.
+  const frame = frameOutlines(m, sz, options);
+  if (frame) {
+    ctx.save();
+    ctx.fillStyle = frame.inner ? options.edge : options.color;
+    ctx.fill(outlinePath(frame.body));
+    if (frame.inner) {
+      ctx.fillStyle = options.color;
+      ctx.fill(outlinePath(frame.inner));
+    }
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.fill(screen);
+    ctx.restore();
+  }
+  ctx.save();
+  ctx.clip(screen);
+  if (guide && regions) {
+    // Preview: insets, safe area and reserved regions as coloured fills.
+    const [t,r,bt,l] = insets;
+    ctx.fillStyle = regions.inset;
+    ctx.fill(screen);
+    if (l+r < w && t+bt < h) {
+      ctx.fillStyle = regions.safe;
+      ctx.fillRect(bx+l,by+t,w-l-r,h-t-bt);
+      ctx.lineWidth = 1.5/scale;
+      ctx.strokeStyle = regions['safe-ink'];
+      ctx.strokeRect(bx+l,by+t,w-l-r,h-t-bt);
+    }
+    const boxes = [...(m.occlusions ?? [])];
+    if (m.cutout.shape !== 'none') boxes.push([m.cutout.x,m.cutout.y,m.cutout.w,m.cutout.h]);
+    for (const [x,y,bw,bh] of boxes) {
+      ctx.fillStyle = regions.occ;
+      ctx.fillRect(bx+x,by+y,bw,bh);
+      ctx.lineWidth = 1.5/scale;
+      ctx.strokeStyle = regions['occ-ink'];
+      ctx.strokeRect(bx+x,by+y,bw,bh);
+    }
+  } else if (guide) {
+    const [t,r,bt,l] = insets;
+    if (l+r < w && t+bt < h) {
+      ctx.lineWidth = 1.5/scale;
+      ctx.setLineDash([5/scale,4/scale]);
+      ctx.strokeStyle = guideColor;
+      ctx.strokeRect(bx+l,by+t,w-l-r,h-t-bt);
+      ctx.setLineDash([]);
+    }
+  }
+  const cutD = cutoutD(m, orient, bx, by);
+  if (cutD) {
+    // A notch is part of the bezel; camera holes and pills are black glass.
+    ctx.fillStyle = m.cutout.shape === 'notch' ? options.color : m.cutout.shape === 'pill' ? '#000' : '#090a0b';
+    ctx.fill(new Path2D(cutD));
+    const lens = islandLens(m, orient);
+    if (lens) {
+      const {cx, cy, r, short} = lens;
+      const glass = ctx.createRadialGradient(bx+cx-r*.25, by+cy-r*.25, r*.05, bx+cx, by+cy, r);
+      glass.addColorStop(0, '#1d2638'); glass.addColorStop(.55, '#0c1019'); glass.addColorStop(1, '#030407');
+      ctx.fillStyle = glass;
+      ctx.beginPath(); ctx.arc(bx+cx, by+cy, r, 0, Math.PI*2); ctx.fill();
+      ctx.lineWidth = short*.045; ctx.strokeStyle = '#1a1e26';
+      ctx.stroke();
+      ctx.fillStyle = 'rgb(120 140 200 / .35)';
+      ctx.beginPath(); ctx.arc(bx+cx-r*.32, by+cy-r*.32, r*.16, 0, Math.PI*2); ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+/* ---------- SVG export ---------- */
+
+const num = n => String(Math.round(n*1000)/1000);
+function roundRectD(x,y,w,h,[tl,tr,br,bl]) {
+  const arc = (r,ex,ey) => r ? `A${num(r)} ${num(r)} 0 0 1 ${num(ex)} ${num(ey)}` : '';
+  return `M${num(x+tl)} ${num(y)}H${num(x+w-tr)}${arc(tr,x+w,y+tr)}V${num(y+h-br)}${arc(br,x+w-br,y+h)}`
+    + `H${num(x+bl)}${arc(bl,x,y+h-bl)}V${num(y+tl)}${arc(tl,x+tl,y)}Z`;
+}
+function outlineD(outline) {
+  if (outline.rect) { const [x,y,w,h,r] = outline.rect; return roundRectD(x,y,w,h,r); }
+  return outline.points.map(([x,y],i)=>(i?'L':'M')+num(x)+' '+num(y)).join('') + 'Z';
+}
+
+function buildSVG(m, orient, guide) {
+  const options = frameOptions();
+  const sz = size(m, orient, options);
+  const {left:bx, top:by, width:W, height:H} = sz;
+  const d = outlineD(screenOutline(m, bx, by));
+  const frame = frameOutlines(m, sz, options);
+  const out = [`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`,
+    `<defs><mask id="frame" maskUnits="userSpaceOnUse" x="0" y="0" width="${W}" height="${H}"><rect width="${W}" height="${H}" fill="#fff"/><path d="${d}" fill="#000"/></mask>`,
+    `<clipPath id="screen"><path d="${d}"/></clipPath></defs>`];
+  if (frame) {
+    out.push(`<g mask="url(#frame)">`);
+    out.push(`<path d="${outlineD(frame.body)}" fill="${frame.inner ? options.edge : options.color}"/>`);
+    if (frame.inner) out.push(`<path d="${outlineD(frame.inner)}" fill="${options.color}"/>`);
+    out.push('</g>');
+  }
+  out.push(`<g clip-path="url(#screen)" fill="#090a0b">`);
+  const [t,r,bt,l] = m.insets;
+  if (guide && l+r < m.width && t+bt < m.height) {
+    out.push(`<rect x="${bx+l}" y="${by+t}" width="${m.width-l-r}" height="${m.height-t-bt}" fill="none" stroke="#ff9f0a" stroke-width="1.5" stroke-dasharray="5 4"/>`);
+  }
+  const cutD = cutoutD(m, orient, bx, by);
+  if (cutD) out.push(`<path d="${cutD}"${m.cutout.shape === 'notch' ? ` fill="${options.color}"` : m.cutout.shape === 'pill' ? ' fill="#000"' : ''}/>`);
+  const lens = islandLens(m, orient);
+  if (lens) {
+    const {cx, cy, r, short} = lens;
+    out.push(`<radialGradient id="lens" cx="${num(bx+cx-r*.25)}" cy="${num(by+cy-r*.25)}" r="${num(r*1.1)}" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#1d2638"/><stop offset=".55" stop-color="#0c1019"/><stop offset="1" stop-color="#030407"/></radialGradient>`);
+    out.push(`<circle cx="${num(bx+cx)}" cy="${num(by+cy)}" r="${num(r)}" fill="url(#lens)" stroke="#1a1e26" stroke-width="${num(short*.045)}"/>`);
+    out.push(`<circle cx="${num(bx+cx-r*.32)}" cy="${num(by+cy-r*.32)}" r="${num(r*.16)}" fill="#788cc8" fill-opacity=".35"/>`);
+  }
+  out.push('</g></svg>');
+  return out.join('\n');
+}
+
+/* ---------- Unity .device ---------- */
+
+function unityRect(m, [x,y,w,h]) {
+  // Unity measures from the bottom-left corner.
+  return {serializedVersion:'2', x, y:m.height-y-h, width:w, height:h};
+}
+function unityOrientation(m, code) {
+  const [t,r,b,l] = m.insets;
+  const cut = m.cutout.shape === 'none' ? [] : [[m.cutout.x,m.cutout.y,m.cutout.w,m.cutout.h]];
+  return {
+    orientation:code,
+    safeArea:{serializedVersion:'2', x:l, y:b, width:Math.max(0,m.width-l-r), height:Math.max(0,m.height-t-b)},
+    cutouts:[...cut, ...m.occlusions].map(rect => unityRect(m, rect))
+  };
+}
+function upsideDown(m) {
+  const [t,r,b,l] = m.insets;
+  const flip = ([x,y,w,h]) => [m.width-x-w, m.height-y-h, w, h];
+  const c = m.cutout;
+  const [cx,cy] = flip([c.x,c.y,c.w,c.h]);
+  return {...m, insets:[b,l,t,r], cutout:{...c,x:cx,y:cy}, occlusions:m.occlusions.map(flip)};
+}
+function unityDevice(overlayFile) {
+  const device = catalog.get(selected);
+  const p = drafts.portrait;
+  const [bt, br, bb, bl] = bezels('portrait');
+  const list = [unityOrientation(p,1), unityOrientation(drafts.landscape,3), unityOrientation(drafts.right,4)];
+  if (device.category === 'iPad' || !isApple(device)) list.splice(1,0,unityOrientation(upsideDown(p),2));
+  const screen = {width:p.width, height:p.height, navigationBarHeight:0, dpi:Number($('ppi').value)||FALLBACK_PPI.iPhone, orientations:list};
+  if (overlayFile) screen.presentation = {overlayPath:overlayFile, borderSize:{x:bl,y:bt,z:br,w:bb}};
+  const name = $('friendlyName').value.trim() || device.name;
+  return {
+    friendlyName:name,
+    version:1,
+    screens:[screen],
+    systemInfo:{
+      deviceModel:name,
+      deviceType:1,
+      operatingSystem:isApple(device) ? 'iOS 18.0' : 'Android OS 15 / API-35',
+      operatingSystemFamily:0,
+      graphicsDependentData:[{graphicsDeviceType:isApple(device) ? 16 : 21}]
+    }
+  };
+}
+
+function refreshUnityDefaults() {
+  const device = catalog.get(selected);
+  $('friendlyName').value = device.name;
+  const known = currentMode()?.ppi ?? device.ppi;
+  $('ppi').value = known ?? FALLBACK_PPI[device.category] ?? 460;
+  $('ppiNote').textContent = known ? (isApple(device) ? 'From SafeArea.info.' : 'From GSMArena.') : 'Estimate for this family. Check your device’s spec sheet.';
+}
+
+/* ---------- Zip (stored, no compression) ---------- */
+
+const crcTable = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; table[n] = c >>> 0; }
+  return table;
+})();
+function crc32(bytes) { let c = ~0; for (const byte of bytes) c = crcTable[(c ^ byte) & 255] ^ (c >>> 8); return (~c) >>> 0; }
+
+function makeZip(files) {
+  const encoder = new TextEncoder();
+  const now = new Date();
+  const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+  const date = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+  const local = [], central = [];
+  let offset = 0, centralSize = 0;
+  for (const file of files) {
+    const name = encoder.encode(file.name);
+    const crc = crc32(file.bytes);
+    const size = file.bytes.length;
+    const head = new DataView(new ArrayBuffer(30));
+    head.setUint32(0,0x04034b50,true); head.setUint16(4,20,true); head.setUint16(6,0x0800,true);
+    head.setUint16(10,time,true); head.setUint16(12,date,true); head.setUint32(14,crc,true);
+    head.setUint32(18,size,true); head.setUint32(22,size,true); head.setUint16(26,name.length,true);
+    local.push(head, name, file.bytes);
+    const entry = new DataView(new ArrayBuffer(46));
+    entry.setUint32(0,0x02014b50,true); entry.setUint16(4,20,true); entry.setUint16(6,20,true); entry.setUint16(8,0x0800,true);
+    entry.setUint16(12,time,true); entry.setUint16(14,date,true); entry.setUint32(16,crc,true);
+    entry.setUint32(20,size,true); entry.setUint32(24,size,true); entry.setUint16(28,name.length,true);
+    entry.setUint32(42,offset,true);
+    central.push(entry, name);
+    offset += 30 + name.length + size;
+    centralSize += 46 + name.length;
+  }
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0,0x06054b50,true); end.setUint16(8,files.length,true); end.setUint16(10,files.length,true);
+  end.setUint32(12,centralSize,true); end.setUint32(16,offset,true);
+  return new Blob([...local, ...central, end], {type:'application/zip'});
+}
+
+/* ---------- Export ---------- */
+
+const format = () => document.querySelector('input[name=format]:checked').value;
+const slug = text => text.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+function baseName() {
+  const mode = modes.length > 1 ? '-' + slug(currentMode().name) : '';
+  return selected + mode;
+}
+const orientName = o => o === 'right' ? 'landscape-right' : o === 'landscape' ? 'landscape-left' : 'portrait';
+const pngBlob = canvas => new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+
+function download(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.download = filename;
+  link.href = url;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),30000);
+}
+
+async function renderPNG(m, orient, guide) {
+  const {width,height} = size(m, orient);
+  if (width*height > 32_000_000) throw new RangeError('too large');
+  const canvas = document.createElement('canvas');
+  paint(canvas, 1, {m, orient, guide});
+  const blob = await pngBlob(canvas);
+  canvas.width = 0;
+  if (!blob) throw new Error('PNG failed');
+  return blob;
+}
+
+async function exportCurrent() {
+  if ($('export').disabled) return;
+  const feedback = $('feedback');
+  const fmt = format();
+  const base = baseName();
+  const {width,height} = size(model, orientation);
+  try {
+    if (fmt === 'png') {
+      const name = `${base}-${orientName(orientation)}-${width}x${height}.png`;
+      download(await renderPNG(model, orientation, $('printGuide').checked), name);
+      feedback.textContent = `Saved ${name}`;
+    } else if (fmt === 'svg') {
+      const name = `${base}-${orientName(orientation)}-${width}x${height}.svg`;
+      download(new Blob([buildSVG(model, orientation, $('printGuide').checked)], {type:'image/svg+xml'}), name);
+      feedback.textContent = `Saved ${name}`;
+    } else if (fmt === 'device') {
+      const name = `${base}.device`;
+      download(new Blob([JSON.stringify(unityDevice(`${base}-overlay.png`), null, 4)], {type:'application/json'}), name);
+      feedback.textContent = `Saved ${name}. It expects ${base}-overlay.png beside it.`;
+    } else {
+      const overlay = `${base}-overlay.png`;
+      const png = new Uint8Array(await (await renderPNG(drafts.portrait, 'portrait', false)).arrayBuffer());
+      const json = new TextEncoder().encode(JSON.stringify(unityDevice(overlay), null, 4));
+      const name = `${base}-unity.zip`;
+      download(makeZip([{name:`${base}.device`, bytes:json}, {name:overlay, bytes:png}]), name);
+      feedback.textContent = `Saved ${name}: ${base}.device and ${overlay}.`;
+    }
+  } catch (error) {
+    feedback.textContent = error instanceof RangeError
+      ? 'Too large to export. Reduce the size or bezel to stay under 32 megapixels.'
+      : 'Export didn’t finish. Try a smaller size.';
+  }
+}
+
+function refreshFormat() {
+  const fmt = format();
+  store.set('format', fmt);
+  $('export').firstChild.textContent = FORMATS[fmt] + ' ';
+  $('guideRow').hidden = fmt === 'bundle' || fmt === 'device';
+  $('unityFields').hidden = !(fmt === 'bundle' || fmt === 'device');
+}
+
+/* ---------- Preview ---------- */
+
+
+function schedule() {
+  cancelAnimationFrame(frame);
+  frame = requestAnimationFrame(()=>{
+    if (!model) return;
+    const {left:bx, top:by} = size(model);
+    const {width, height, scale, left, top} = layout();
+    const pw = width*scale, ph = height*scale;
+    const preview = $('preview');
+    preview.style.width = pw+'px';
+    preview.style.height = ph+'px';
+    preview.style.transform = `translate(${left}px,${top}px)`;
+    showRadii();
+    const css = getComputedStyle(document.documentElement);
+    const colors = Object.fromEntries(['safe','safe-ink','inset','inset-ink','occ','occ-ink'].map(k => [k, css.getPropertyValue('--'+k).trim()]));
+    // Keep the canvas within what browsers will draw.
+    const pixels = Math.min(scale*(window.devicePixelRatio||1), 8192/Math.max(width, height));
+    paint($('canvas'), pixels, {guide:$('guides').checked, regions:colors});
+    drawAnnotations(left, top, scale, bx, by, width, height);
+    $('zoomRange').value = String(Math.log2(view.zoom));
+    $('zoomValue').textContent = `${Math.round(scale*100)}%`;
+    $('dimensions').textContent = `Screen ${model.width} × ${model.height} px · Overlay ${width} × ${height} px`;
+    $('canvas').setAttribute('aria-label', `${catalog.get(selected).name} overlay, ${orientName(orientation).replace('-',' ')}, screen ${model.width} by ${model.height} pixels`);
+  });
+}
+
+/* ---------- Canvas view: zoom, pan and annotations ---------- */
+
+const view = {zoom:1, panX:0, panY:0};
+const ZOOM_MIN = 0.25, ZOOM_MAX = 4;
+
+// Room around the device for the floating bars and the callouts.
+function regionsOf(m) {
+  const list = [];
+  const occ = (m.occlusions ?? []).map(([x,y,w,h]) => ({x,y,w,h})).sort((p,q) => q.w*q.h - p.w*p.h)[0];
+  if (occ) list.push({...occ, kind:'occ'});
+  if (m.cutout.shape !== 'none' && m.cutout.w > 0) list.push({...m.cutout, kind:'cutout'});
+  return list;
+}
+function padding() {
+  const measure = $('measure').checked;
+  const rows = model ? regionsOf(model).length : 1;
+  return {t: 64 + (measure ? 60 + 24*rows : 12), b: 64 + (measure ? 60 : 8), l: measure ? 56 : 24, r: measure ? 56 + 26*rows : 24};
+}
+function layout(zoom = view.zoom, panX = view.panX, panY = view.panY) {
+  const stage = $('stage');
+  const {width, height} = size(model);
+  const pad = padding();
+  const availW = Math.max(40, stage.clientWidth - pad.l - pad.r);
+  const availH = Math.max(40, stage.clientHeight - pad.t - pad.b);
+  const fit = Math.max(.001, Math.min(availW/width, availH/height));
+  const scale = fit*zoom;
+  return {width, height, scale,
+    left: pad.l + (availW - width*scale)/2 + panX,
+    top: pad.t + (availH - height*scale)/2 + panY,
+    baseLeft: pad.l + (availW - width*scale)/2, baseTop: pad.t + (availH - height*scale)/2};
+}
+function zoomTo(zoom, cx, cy) {
+  zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom));
+  const stage = $('stage');
+  cx ??= stage.clientWidth/2; cy ??= stage.clientHeight/2;
+  const before = layout();
+  const px = (cx - before.left)/before.scale, py = (cy - before.top)/before.scale;
+  const after = layout(zoom, 0, 0);
+  view.zoom = zoom;
+  view.panX = cx - px*after.scale - after.baseLeft;
+  view.panY = cy - py*after.scale - after.baseTop;
+  schedule();
+}
+function resetView() { view.zoom = 1; view.panX = 0; view.panY = 0; }
+
+$('zoomIn').addEventListener('click', () => zoomTo(view.zoom*1.25));
+$('zoomOut').addEventListener('click', () => zoomTo(view.zoom/1.25));
+$('zoomFit').addEventListener('click', () => { resetView(); schedule(); });
+$('zoomRange').addEventListener('input', () => zoomTo(2 ** Number($('zoomRange').value)));
+$('rotateLeft').addEventListener('click', () => {
+  const next = {right:'portrait', portrait:'landscape'}[orientation];
+  if (next) { orientation = next; showOrientation(); }
+});
+$('rotateRight').addEventListener('click', () => {
+  const next = {landscape:'portrait', portrait:'right'}[orientation];
+  if (next) { orientation = next; showOrientation(); }
+});
+$('stage').addEventListener('wheel', event => {
+  event.preventDefault();
+  if (event.ctrlKey || event.metaKey) {
+    const box = $('stage').getBoundingClientRect();
+    zoomTo(view.zoom*Math.exp(-event.deltaY*0.01), event.clientX - box.left, event.clientY - box.top);
+  } else {
+    view.panX -= event.deltaX; view.panY -= event.deltaY;
+    schedule();
+  }
+}, {passive:false});
+let drag = null;
+$('stage').addEventListener('pointerdown', event => {
+  if (event.button !== 0 || event.target.closest('.float')) return;
+  drag = {x:event.clientX, y:event.clientY, panX:view.panX, panY:view.panY};
+  $('stage').setPointerCapture(event.pointerId);
+  $('stage').classList.add('panning');
+});
+$('stage').addEventListener('pointermove', event => {
+  if (!drag) return;
+  view.panX = drag.panX + event.clientX - drag.x;
+  view.panY = drag.panY + event.clientY - drag.y;
+  schedule();
+});
+for (const type of ['pointerup','pointercancel']) $('stage').addEventListener(type, () => { drag = null; $('stage').classList.remove('panning'); });
+document.addEventListener('keydown', event => {
+  if (event.metaKey || event.ctrlKey || event.altKey || event.target.closest?.('input,select,textarea')) return;
+  if (event.key === '+' || event.key === '=') zoomTo(view.zoom*1.25);
+  else if (event.key === '-') zoomTo(view.zoom/1.25);
+  else if (event.key === '0') { resetView(); schedule(); }
+});
+
+// Callouts and region labels, drawn in stage pixels so text stays sharp.
+function drawAnnotations(left, top, scale, bx, by, width, height) {
+  const svg = $('dims');
+  const guides = $('guides').checked, measure = $('measure').checked;
+  const m = model;
+  const W = m.width, H = m.height;
+  const X = x => left + (bx + x)*scale, Y = y => top + (by + y)*scale;
+  const ox = left, oy = top, ow = width*scale, oh = height*scale;
+  const ns = 'http://www.w3.org/2000/svg';
+  const el = (tag, attrs = {}, text) => {
+    const node = document.createElementNS(ns, tag);
+    for (const [k,v] of Object.entries(attrs)) node.setAttribute(k, v);
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  const fmt = n => String(Math.round(n*100)/100);
+  const pillWidth = text => text.length*7.3 + 12;
+  const pill = (kind, text, cx, cy) => {
+    const g = el('g', {class:`pill ${kind}`, transform:`translate(${cx} ${cy})`});
+    const w = pillWidth(text);
+    g.append(el('rect',{x:-w/2, y:-9.5, width:w, height:19, rx:4}), el('text',{'text-anchor':'middle', 'dominant-baseline':'central'}, text));
+    return g;
+  };
+  const caption = (kind, text, cx, cy) => el('text', {class:`caption ${kind}`, x:cx, y:cy, 'text-anchor':'middle', 'dominant-baseline':'central'}, text);
+  const arrow = (x, y, dx, dy) => `M${x+dx*6-dy*4} ${y+dy*6+dx*4}L${x} ${y}L${x+dx*6+dy*4} ${y+dy*6-dx*4}`;
+  const parts = [];
+  // A horizontal measure from x1 to x2 at height y, with guides back to fromY.
+  const hdim = (kind, x1, x2, y, text, fromY) => {
+    const g = el('g', {class:kind});
+    if (fromY !== undefined) g.append(el('path',{class:'ext', d:`M${x1} ${fromY}V${y}M${x2} ${fromY}V${y}`}));
+    g.append(el('path',{class:'ln', d:`M${x1} ${y}H${x2}${x2-x1 > 16 ? arrow(x1,y,1,0)+arrow(x2,y,-1,0) : ''}`}));
+    g.append(pill(kind, text, (x1+x2)/2, y));
+    parts.push(g);
+  };
+  const vdim = (kind, y1, y2, x, text, fromX) => {
+    const g = el('g', {class:kind});
+    if (fromX !== undefined) g.append(el('path',{class:'ext', d:`M${fromX} ${y1}H${x}M${fromX} ${y2}H${x}`}));
+    g.append(el('path',{class:'ln', d:`M${x} ${y1}V${y2}${y2-y1 > 16 ? arrow(x,y1,0,1)+arrow(x,y2,0,-1) : ''}`}));
+    g.append(pill(kind, text, x, (y1+y2)/2));
+    parts.push(g);
+  };
+
+  const [t, r, b, l] = m.insets;
+  const regions = regionsOf(m);
+  const occ = regions.find(region => region.kind === 'occ');
+  const cut = regions.find(region => region.kind === 'cutout');
+
+  if (guides) {
+    // Safe area
+    const sw = W - l - r, sh = H - t - b;
+    if (sw > 0 && sh > 0) {
+      const cx = X(l + sw/2), cy = Y(t + sh/2);
+      const big = sh*scale > 60 && sw*scale > 110;
+      parts.push(pill('safe', 'SAFE AREA', cx, big ? cy - 11 : cy));
+      if (big) parts.push(caption('safe', `${fmt(sw)} × ${fmt(sh)}`, cx, cy + 13));
+    }
+    // Inset bands
+    const band = (name, value, cx, cy, across, along) => {
+      if (value <= 0) return;
+      const label = name.toUpperCase();
+      const pw = pillWidth(label);
+      if (across >= 50 && along >= pw + 8) {
+        parts.push(pill('inset', label, cx, cy - 11), caption('inset', fmt(value), cx, cy + 13));
+      } else if (across >= 19 && along >= pw + 50) {
+        parts.push(pill('inset', label, cx - 16, cy), caption('inset', fmt(value), cx + pw/2 + 4, cy));
+      }
+    };
+    const midY = Y(t + (H - t - b)/2), midX = X(l + (W - l - r)/2);
+    // Keep a band's label clear of a camera that sits in the band.
+    const hit = (y0, y1, x0, x1) => cut && cut.y < y1 && cut.y + cut.h > y0 && cut.x < x1 && cut.x + cut.w > x0;
+    const across = (y0, y1) => hit(y0, y1, 0, W) ? [X((l + cut.x)/2), (cut.x - l)*scale] : [midX, (W-l-r)*scale];
+    const down = (x0, x1) => hit(0, H, x0, x1) ? [Y((t + cut.y)/2), (cut.y - t)*scale] : [midY, (H-t-b)*scale];
+    const [topX, topRoom] = across(0, t), [bottomX, bottomRoom] = across(H - b, H);
+    const [leftY, leftRoom] = down(0, l), [rightY, rightRoom] = down(W - r, W);
+    band('top', t, topX, Y(t/2), t*scale, topRoom);
+    band('bottom', b, bottomX, Y(H - b/2), b*scale, bottomRoom);
+    band('left', l, X(l/2), leftY, l*scale, leftRoom);
+    band('right', r, X(W - r/2), rightY, r*scale, rightRoom);
+    // Reserved region or cutout
+    const region = occ ?? cut;
+    if (region && region.w*scale >= 56 && region.h*scale >= 40) {
+      const cx = X(region.x + region.w/2), cy = Y(region.y + region.h/2);
+      const label = occ ? 'OCC' : 'CUTOUT';
+      const room = region.h*scale >= 64 && region.w*scale >= 80;
+      parts.push(pill('occ', label, cx, room ? cy - 11 : cy));
+      if (room) parts.push(caption('occ', `${fmt(region.w)} × ${fmt(region.h)}`, cx, cy + 13));
+    }
+  }
+
+  if (measure) {
+    const radii = effectiveRadii(m);
+    // Rows above the device, nearest first: radii, then each region, then the screen width.
+    const rowR = oy - 22, rowW = oy - 48 - 24*regions.length;
+    const below1 = oy + oh + 22, below2 = oy + oh + 48;
+    const right1 = ox + ow + 26;
+    // Screen size
+    hdim('white', X(0), X(W), rowW, fmt(W), Y(0));
+    vdim('white', Y(0), Y(H), ox - 30, fmt(H), X(0));
+    // Corner radii
+    const [tl, tr, br, bl] = radii;
+    if (tl) hdim('radius', X(0), X(tl), rowR, fmt(tl), Y(0));
+    if (tr) hdim('radius', X(W-tr), X(W), rowR, fmt(tr), Y(0));
+    if (bl) hdim('radius', X(0), X(bl), below1, fmt(bl), Y(H));
+    if (br) hdim('radius', X(W-br), X(W), below1, fmt(br), Y(H));
+    // Insets
+    if (l) hdim('inset', X(0), X(l), below2, fmt(l), Y(H));
+    if (r) hdim('inset', X(W-r), X(W), below2, fmt(r), Y(H));
+    if (t) vdim('inset', Y(0), Y(t), right1, fmt(t), X(W));
+    if (b) vdim('inset', Y(H-b), Y(H), right1, fmt(b), X(W));
+    // Cutout and reserved region
+    // Smaller regions sit nearer the device.
+    [...regions].reverse().forEach((region, i) => {
+      hdim('occ', X(region.x), X(region.x + region.w), oy - 48 - 24*i, fmt(region.w), Y(region.y));
+      vdim('occ', Y(region.y), Y(region.y + region.h), ox + ow + 54 + 28*i, fmt(region.h), X(region.x + region.w));
+    });
+  }
+  svg.replaceChildren(...parts);
+}
+
+/* ---------- Events ---------- */
+
+$('mode').addEventListener('change',()=>{ loadMode(true); rememberOpen(); });
+for (const id of orientations) $(id).addEventListener('click',()=>{orientation=id;showOrientation();});
+for (const id of ['guides','measure']) $(id).addEventListener('input',schedule);
+for (const id of ['bezelSide','bezelEnd']) $(id).addEventListener('input',()=>{ showBezel(); schedule(); });
+$('resetBezel').addEventListener('click',()=>{ setBezel(currentMode()); schedule(); });
+for (const id of ['color','edge','edgeColor','edgeWidth']) $(id).addEventListener('input',()=>{
+  store.set('frame',{color:$('color').value, edge:$('edge').checked, edgeColor:$('edgeColor').value, edgeWidth:$('edgeWidth').value});
+  schedule();
+});
+$('centerCut').addEventListener('change',updateGeometry);
+$('shape').addEventListener('change',()=>{
+  const c = model.cutout;
+  const shape = $('shape').value;
+  const portrait = orientation === 'portrait';
+  const span = portrait ? model.width : model.height;
+  const shortSide = Math.max(1, Math.round(span*.07));
+  if (shape !== 'none') {
+    const length = shape === 'hole' ? shortSide : Math.round(span*(shape === 'notch' ? .42 : .32));
+    const depth = shape === 'hole' ? shortSide : Math.round(span*.09);
+    const gap = shape === 'notch' ? 0 : Math.round(span*.03);
+    c.w = portrait ? length : depth;
+    c.h = portrait ? depth : length;
+    c.x = orientation === 'right' ? model.width-gap-c.w : gap;
+    c.y = gap;
+    $('centerCut').checked = true;
+  }
+  c.shape = shape;
+  updateGeometry();
+});
+for (const input of document.querySelectorAll('[data-field]')) {
+  const [group,key] = input.dataset.field.split('.');
+  const read = () => key === undefined ? model[group] : model[group][key];
+  let beforeEdit;
+  input.addEventListener('focus',()=>{ beforeEdit = key === undefined ? clone(model.cutout) : undefined; });
+  input.addEventListener('input',()=>{
+    if (input.value === '' || !Number.isFinite(Number(input.value))) return;
+    const value = Math.round(Math.min(Number(input.max),Math.max(Number(input.min),Number(input.value))));
+    if (key === undefined) {
+      // Intermediate digits during a resize must not permanently shrink the cutout.
+      if (beforeEdit) model.cutout = clone(beforeEdit);
+      model[group] = value;
+    } else {
+      model[group][key] = value;
+    }
+    if (group === 'insets') {
+      drafts.edited = true;
+      schedule();
+    } else {
+      updateGeometry();
+    }
+  });
+  input.addEventListener('blur',()=>{input.value = read();});
+}
+for (const radio of document.querySelectorAll('input[name=format]')) radio.addEventListener('change', refreshFormat);
+$('export').addEventListener('click', exportCurrent);
+document.addEventListener('keydown', event => {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'e') { event.preventDefault(); exportCurrent(); }
+});
+
+/* ---------- Folding ---------- */
+
+// How far the inner display is turned relative to the cover display held
+// the same way. The iPhone Duo's inner portrait is the open phone turned.
+const FOLDS = {book:{turn:0}, flip:{turn:0}, duo:{turn:90}};
+const ANGLE = {portrait:0, landscape:-90, right:90};
+
+const foldOf = (device = catalog.get(selected)) => FOLDS[device?.fold];
+const isClosed = mode => (mode.fold ?? (/closed|folded/i.test(mode.name) ? 'closed' : 'open')) === 'closed';
+const closedIndex = () => modes.findIndex(isClosed);
+function openIndex() {
+  const remembered = store.get('openMode', {})[selected];
+  const found = modes.findIndex(mode => mode.name === remembered);
+  if (found >= 0 && !isClosed(modes[found])) return found;
+  // Prefer the fully open mode over a partly open one.
+  for (let i = modes.length - 1; i >= 0; i--) if (!isClosed(modes[i])) return i;
+  return -1;
+}
+const normAngle = a => ((a % 360) + 540) % 360 - 180;
+const orientAt = angle => Object.keys(ANGLE).find(key => ANGLE[key] === angle);
+
+function showFoldBar() {
+  const fold = foldOf();
+  const closed = closedIndex(), open = openIndex();
+  const foldable = Boolean(fold) && closed >= 0 && open >= 0;
+  $('foldBar').hidden = $('foldSep').hidden = !foldable;
+  if (!foldable) return;
+  const isFolded = isClosed(currentMode());
+  $('foldClosed').setAttribute('aria-pressed', String(isFolded));
+  $('foldOpen').setAttribute('aria-pressed', String(!isFolded));
+  $('foldClosed').disabled = $('foldOpen').disabled = editing;
+}
+
+function savedDrafts(mode) {
+  const saved = overrides()[selected]?.[mode.name];
+  if (!saved) return null;
+  const portrait = clone(saved.portrait);
+  const left = rotated(portrait, true);
+  const right = rotated(portrait, false);
+  left.insets = [...saved.landscapeInsets];
+  right.insets = [...saved.rightInsets];
+  return {portrait, landscape:left, right};
+}
+function setFolded(folded) {
+  if (editing) return;
+  const fold = foldOf();
+  const from = Number($('mode').value);
+  const to = folded ? closedIndex() : openIndex();
+  if (!fold || to < 0 || isClosed(modes[from]) === folded) return;
+  if (!folded) rememberOpen();
+  // The phone stays in the hand the same way, so the orientation follows the fold.
+  const fromOrient = orientation;
+  const physical = normAngle(ANGLE[fromOrient] + (folded ? -fold.turn : fold.turn));
+  const toOrient = orientAt(physical) ?? 'portrait';
+
+  $('mode').value = String(to);
+  orientation = toOrient;
+  loadMode(true);
+  showFoldBar();
+}
+function rememberOpen() {
+  const current = currentMode();
+  if (isClosed(current)) return;
+  const all = store.get('openMode', {});
+  all[selected] = current.name;
+  store.set('openMode', all);
+}
+
+$('foldClosed').addEventListener('click', () => setFolded(true));
+$('foldOpen').addEventListener('click', () => setFolded(false));
+
+/* ---------- Appearance ---------- */
+
+const THEMES = ['dark','light','system'];
+const THEME_NAMES = {system:'System', light:'Light', dark:'Dark'};
+function applyTheme(theme) {
+  if (theme === 'system') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = theme;
+  $('iconSystem').hidden = theme !== 'system';
+  $('iconLight').hidden = theme !== 'light';
+  $('iconDark').hidden = theme !== 'dark';
+  const label = 'Appearance: ' + THEME_NAMES[theme];
+  $('appearance').title = label;
+  $('appearanceLabel').textContent = label;
+  store.set('theme', theme);
+  schedule();
+}
+let theme = THEMES.includes(store.get('theme')) ? store.get('theme') : 'dark';
+$('appearance').addEventListener('click', () => {
+  theme = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length];
+  applyTheme(theme);
+});
+
+/* ---------- Start ---------- */
+
+const savedFrame = store.get('frame');
+if (savedFrame) { $('color').value = savedFrame.color; $('edge').checked = savedFrame.edge; $('edgeColor').value = savedFrame.edgeColor; if (savedFrame.edgeWidth) $('edgeWidth').value = savedFrame.edgeWidth; }
+const savedFormat = document.querySelector(`input[name=format][value="${store.get('format','png')}"]`);
+if (savedFormat) savedFormat.checked = true;
+applyTheme(theme);
+refreshFormat();
+fillBrands();
+fillDevices();
+loadDevice();
+setEditing(false);
+new ResizeObserver(()=>schedule()).observe($('stage'));
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', schedule);
+fetch(origin+'llms.txt',{signal:AbortSignal.timeout(7000)})
+  .then(response=>response.ok?response.text():'')
+  .then(markdown=>{
+    let added = false;
+    for (const entry of deviceIndex(markdown)) if (!catalog.has(entry.id)) { catalog.set(entry.id,entry); added = true; }
+    if (added) fillDevices();
+  }).catch(()=>{});
