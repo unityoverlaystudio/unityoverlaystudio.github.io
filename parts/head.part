@@ -213,6 +213,7 @@ fieldset.data:not(:disabled){box-shadow:inset 3px 0 0 var(--accent)}
       <label><input type="radio" name="format" value="bundle"><span>Unity Bundle</span><small>Portrait overlay and a matching .device file, zipped.</small></label>
       <label><input type="radio" name="format" value="device"><span>.device File</span><small>Screen, safe areas and cutouts for Device Simulator.</small></label>
     </fieldset>
+    <label class="check" id="bothRow" hidden><input id="bothScreens" type="checkbox" checked>Open and folded screens together</label>
     <label class="check" id="guideRow"><input id="printGuide" type="checkbox">Include safe-area guide</label>
     <div id="unityFields" hidden>
       <div class="grid2">

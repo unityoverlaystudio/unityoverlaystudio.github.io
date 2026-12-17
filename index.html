@@ -213,6 +213,7 @@ fieldset.data:not(:disabled){box-shadow:inset 3px 0 0 var(--accent)}
       <label><input type="radio" name="format" value="bundle"><span>Unity Bundle</span><small>Portrait overlay and a matching .device file, zipped.</small></label>
       <label><input type="radio" name="format" value="device"><span>.device File</span><small>Screen, safe areas and cutouts for Device Simulator.</small></label>
     </fieldset>
+    <label class="check" id="bothRow" hidden><input id="bothScreens" type="checkbox" checked>Open and folded screens together</label>
     <label class="check" id="guideRow"><input id="printGuide" type="checkbox">Include safe-area guide</label>
     <div id="unityFields" hidden>
       <div class="grid2">
@@ -1256,7 +1257,7 @@ function upsideDown(m) {
   const [cx,cy] = flip([c.x,c.y,c.w,c.h]);
   return {...m, insets:[b,l,t,r], cutout:{...c,x:cx,y:cy}, occlusions:m.occlusions.map(flip)};
 }
-function unityDevice(overlayFile) {
+function unityDevice(overlayFile, suffix = '') {
   const device = catalog.get(selected);
   const p = drafts.portrait;
   const [bt, br, bb, bl] = bezels('portrait');
@@ -1264,7 +1265,7 @@ function unityDevice(overlayFile) {
   if (device.category === 'iPad' || !isApple(device)) list.splice(1,0,unityOrientation(upsideDown(p),2));
   const screen = {width:p.width, height:p.height, navigationBarHeight:0, dpi:Number($('ppi').value)||FALLBACK_PPI.iPhone, orientations:list};
   if (overlayFile) screen.presentation = {overlayPath:overlayFile, borderSize:{x:bl,y:bt,z:br,w:bb}};
-  const name = $('friendlyName').value.trim() || device.name;
+  const name = ($('friendlyName').value.trim() || device.name) + suffix;
   return {
     friendlyName:name,
     version:1,
@@ -1360,32 +1361,77 @@ async function renderPNG(m, orient, guide) {
   return blob;
 }
 
+// The files one export makes for the display mode that is set up now.
+async function exportFiles(fmt, suffix = '') {
+  const base = baseName();
+  const {width,height} = size(model, orientation);
+  const guide = $('printGuide').checked;
+  if (fmt === 'png') return [{name:`${base}-${orientName(orientation)}-${width}x${height}.png`, blob:await renderPNG(model, orientation, guide)}];
+  if (fmt === 'svg') return [{name:`${base}-${orientName(orientation)}-${width}x${height}.svg`, blob:new Blob([buildSVG(model, orientation, guide)], {type:'image/svg+xml'})}];
+  const overlay = `${base}-overlay.png`;
+  const device = {name:`${base}.device`, blob:new Blob([JSON.stringify(unityDevice(overlay, suffix), null, 4)], {type:'application/json'})};
+  if (fmt === 'device') return [device];
+  return [device, {name:overlay, blob:await renderPNG(drafts.portrait, 'portrait', false)}];
+}
+
+// Sets up another display mode just long enough to export it, then puts
+// everything back. Its bezel is that mode's own; its orientation follows the fold.
+async function withMode(index, fn) {
+  const keep = {mode:$('mode').value, drafts, orientation, model, side:$('bezelSide').value, end:$('bezelEnd').value, ppi:$('ppi').value};
+  const fold = foldOf();
+  const from = currentMode(), to = modes[index];
+  try {
+    $('mode').value = String(index);
+    drafts = buildDrafts(to);
+    const bezel = overrides()[selected]?.[to.name]?.bezel ?? defaultBezel(to);
+    $('bezelSide').value = bezel.side;
+    $('bezelEnd').value = bezel.end;
+    const turn = isClosed(from) === isClosed(to) ? 0 : isClosed(to) ? -fold.turn : fold.turn;
+    orientation = orientAt(normAngle(ANGLE[orientation] + turn)) ?? 'portrait';
+    model = drafts[orientation];
+    if (to.ppi) $('ppi').value = to.ppi;
+    return await fn();
+  } finally {
+    $('mode').value = keep.mode;
+    ({drafts, orientation, model} = keep);
+    $('bezelSide').value = keep.side;
+    $('bezelEnd').value = keep.end;
+    $('ppi').value = keep.ppi;
+  }
+}
+
+const bothScreens = () => Boolean(foldOf()) && closedIndex() >= 0 && openIndex() >= 0;
+
 async function exportCurrent() {
   if ($('export').disabled) return;
   const feedback = $('feedback');
   const fmt = format();
-  const base = baseName();
-  const {width,height} = size(model, orientation);
   try {
-    if (fmt === 'png') {
-      const name = `${base}-${orientName(orientation)}-${width}x${height}.png`;
-      download(await renderPNG(model, orientation, $('printGuide').checked), name);
-      feedback.textContent = `Saved ${name}`;
-    } else if (fmt === 'svg') {
-      const name = `${base}-${orientName(orientation)}-${width}x${height}.svg`;
-      download(new Blob([buildSVG(model, orientation, $('printGuide').checked)], {type:'image/svg+xml'}), name);
-      feedback.textContent = `Saved ${name}`;
-    } else if (fmt === 'device') {
-      const name = `${base}.device`;
-      download(new Blob([JSON.stringify(unityDevice(`${base}-overlay.png`), null, 4)], {type:'application/json'}), name);
-      feedback.textContent = `Saved ${name}. It expects ${base}-overlay.png beside it.`;
+    if (bothScreens() && $('bothScreens').checked) {
+      const files = [];
+      for (const index of [openIndex(), closedIndex()]) {
+        const suffix = ` (${modes[index].name})`;
+        files.push(...(Number($('mode').value) === index
+          ? await exportFiles(fmt, suffix)
+          : await withMode(index, () => exportFiles(fmt, suffix))));
+      }
+      const name = `${selected}-open-and-folded-${fmt === 'bundle' ? 'unity' : fmt}.zip`;
+      const entries = await Promise.all(files.map(async f => ({name:f.name, bytes:new Uint8Array(await f.blob.arrayBuffer())})));
+      download(makeZip(entries), name);
+      feedback.textContent = `Saved ${name}: ${files.map(f => f.name).join(', ')}.`;
+      return;
+    }
+    const files = await exportFiles(fmt);
+    if (files.length === 1) {
+      download(files[0].blob, files[0].name);
+      feedback.textContent = fmt === 'device'
+        ? `Saved ${files[0].name}. It expects ${baseName()}-overlay.png beside it.`
+        : `Saved ${files[0].name}`;
     } else {
-      const overlay = `${base}-overlay.png`;
-      const png = new Uint8Array(await (await renderPNG(drafts.portrait, 'portrait', false)).arrayBuffer());
-      const json = new TextEncoder().encode(JSON.stringify(unityDevice(overlay), null, 4));
-      const name = `${base}-unity.zip`;
-      download(makeZip([{name:`${base}.device`, bytes:json}, {name:overlay, bytes:png}]), name);
-      feedback.textContent = `Saved ${name}: ${base}.device and ${overlay}.`;
+      const name = `${baseName()}-unity.zip`;
+      const entries = await Promise.all(files.map(async f => ({name:f.name, bytes:new Uint8Array(await f.blob.arrayBuffer())})));
+      download(makeZip(entries), name);
+      feedback.textContent = `Saved ${name}: ${files.map(f => f.name).join(' and ')}.`;
     }
   } catch (error) {
     feedback.textContent = error instanceof RangeError
@@ -1694,6 +1740,8 @@ for (const input of document.querySelectorAll('[data-field]')) {
 }
 for (const radio of document.querySelectorAll('input[name=format]')) radio.addEventListener('change', refreshFormat);
 $('export').addEventListener('click', exportCurrent);
+$('bothScreens').checked = store.get('bothScreens', true);
+$('bothScreens').addEventListener('change', () => store.set('bothScreens', $('bothScreens').checked));
 document.addEventListener('keydown', event => {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'e') { event.preventDefault(); exportCurrent(); }
 });
@@ -1724,6 +1772,7 @@ function showFoldBar() {
   const closed = closedIndex(), open = openIndex();
   const foldable = Boolean(fold) && closed >= 0 && open >= 0;
   $('foldBar').hidden = $('foldSep').hidden = !foldable;
+  $('bothRow').hidden = !foldable;
   if (!foldable) return;
   const isFolded = isClosed(currentMode());
   $('foldClosed').setAttribute('aria-pressed', String(isFolded));
