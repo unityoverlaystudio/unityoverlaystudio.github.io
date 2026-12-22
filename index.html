@@ -232,9 +232,98 @@ button.link:hover:not(:disabled){background:transparent;text-decoration:underlin
 .batch-checks label[hidden]{display:none}
 .batch footer .prominent{justify-self:end;min-height:32px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* ---------- Liquid Glass (optional style, toggled in the toolbar) ----------
+   Like Apple's material, glass is only the floating, functional layer. The
+   canvas fills the window and runs underneath it, so the glass bends, blurs
+   and tints whatever is behind it; the canvas itself stays solid content. */
+:root[data-glass]{
+  --glass:rgb(255 255 255 / .42);--glass-strong:rgb(255 255 255 / .66);
+  --rim-hi:rgb(255 255 255 / .95);--rim-lo:rgb(255 255 255 / .18);--sheen:rgb(255 255 255 / .55);
+  --glass-drop:0 8px 28px rgb(31 35 40 / .14),0 1px 2px rgb(31 35 40 / .08);
+  --glass-blur:blur(14px) saturate(190%) brightness(1.06);
+  --canvas:#eef2f8;--dot:#c3cfdd;
+  --selected-quiet:rgb(31 35 40 / .07);--button:rgb(255 255 255 / .55);
+}
+:root[data-glass][data-theme=dark]{
+  --glass:rgb(30 36 48 / .38);--glass-strong:rgb(30 36 48 / .66);
+  --rim-hi:rgb(255 255 255 / .42);--rim-lo:rgb(255 255 255 / .05);--sheen:rgb(255 255 255 / .16);
+  --glass-drop:0 10px 30px rgb(0 0 0 / .5),0 1px 2px rgb(0 0 0 / .4);
+  --glass-blur:blur(14px) saturate(170%) brightness(.92);
+  --canvas:#0b0f16;--dot:#2c3442;
+  --selected-quiet:rgb(255 255 255 / .09);--button:rgb(255 255 255 / .08);
+}
+@media (prefers-color-scheme:dark){:root[data-glass]:not([data-theme=light]){
+  --glass:rgb(30 36 48 / .38);--glass-strong:rgb(30 36 48 / .66);
+  --rim-hi:rgb(255 255 255 / .42);--rim-lo:rgb(255 255 255 / .05);--sheen:rgb(255 255 255 / .16);
+  --glass-drop:0 10px 30px rgb(0 0 0 / .5),0 1px 2px rgb(0 0 0 / .4);
+  --glass-blur:blur(14px) saturate(170%) brightness(.92);
+  --canvas:#0b0f16;--dot:#2c3442;
+  --selected-quiet:rgb(255 255 255 / .09);--button:rgb(255 255 255 / .08);
+}}
+/* Every glass surface: translucent fill, a moving specular sheen that follows
+   the pointer, and a light rim brighter where the light falls. */
+:root[data-glass] :is(.toolbar,.inspector,.float,.statusbar,#exportMenu,.pick-list,#batchDialog){
+  --mx:30%;--my:-20%;
+  border:1px solid transparent;
+  background:
+    radial-gradient(320px circle at var(--mx) var(--my),var(--sheen),transparent 65%) padding-box,
+    linear-gradient(var(--glass),var(--glass)) padding-box,
+    linear-gradient(160deg,var(--rim-hi),var(--rim-lo) 32%,var(--rim-lo) 68%,var(--rim-hi)) border-box;
+  box-shadow:inset 0 1px 1px rgb(255 255 255 / .35),var(--glass-drop);
+  backdrop-filter:var(--glass-blur);-webkit-backdrop-filter:var(--glass-blur)}
+/* Chromium can also bend the light at the edges, like real glass */
+:root[data-glass].lens :is(.toolbar,.inspector,.float,.statusbar){backdrop-filter:url(#glassLens) var(--glass-blur)}
+:root[data-glass] :is(#exportMenu,#batchDialog,.pick-list,.inspector){
+  background:
+    radial-gradient(320px circle at var(--mx) var(--my),var(--sheen),transparent 65%) padding-box,
+    linear-gradient(var(--glass-strong),var(--glass-strong)) padding-box,
+    linear-gradient(160deg,var(--rim-hi),var(--rim-lo) 32%,var(--rim-lo) 68%,var(--rim-hi)) border-box}
+@media (min-width:760px){
+  :root[data-glass] .app{grid-template-columns:314px minmax(0,1fr);grid-template-rows:62px minmax(0,1fr)}
+  :root[data-glass] .canvas{grid-area:1/1/-1/-1;position:relative;z-index:0}
+  :root[data-glass] .toolbar{margin:10px 10px 0;border-radius:22px;z-index:2;position:relative}
+  :root[data-glass] .inspector{margin:10px 0 10px 10px;border-radius:22px;z-index:2;position:relative}
+  :root[data-glass] .statusbar{position:absolute;z-index:2;bottom:10px;right:10px;left:calc(var(--under-l,0px) + 10px);border-radius:16px;min-height:38px}
+  :root[data-glass] .float.top{top:calc(var(--under-t,0px) + 12px)}
+  :root[data-glass] .float.bottom{bottom:calc(var(--under-b,0px) + 12px)}
+  :root[data-glass] .float{left:calc(var(--under-l,0px) + (100% - var(--under-l,0px)) / 2)}
+}
+@media (min-width:760px) and (max-width:1099px){:root[data-glass] .app{grid-template-columns:290px minmax(0,1fr)}}
+:root[data-glass] .float{border-radius:999px}
+:root[data-glass] #exportMenu{border-radius:24px;top:72px;right:20px}
+:root[data-glass] #batchDialog{border-radius:26px}
+:root[data-glass] .pick-list{border-radius:14px}
+:root[data-glass] #batchDialog::backdrop{background:rgb(0 0 0 / .28);backdrop-filter:blur(3px)}
+:root[data-glass] .section{border-bottom-color:rgb(127 127 127 / .16)}
+:root[data-glass] .divider{background:rgb(127 127 127 / .3)}
+/* Controls: capsules that lift and glow when pressed */
+:root[data-glass] .segmented{border-radius:999px;padding:3px;background:var(--selected-quiet)}
+:root[data-glass] .segmented button{border-radius:999px}
+:root[data-glass] .segmented button[aria-pressed=true]{background:var(--glass-strong);box-shadow:inset 0 1px 0 rgb(255 255 255 / .55),0 1px 4px rgb(0 0 0 / .18)}
+:root[data-glass] :is(.prominent,#batchOpen){border-radius:999px;box-shadow:inset 0 1px 0 rgb(255 255 255 / .35)}
+:root[data-glass] :is(.toolbar,.float,.statusbar,.inspector,#exportMenu,#batchDialog) button{
+  transition:transform .32s cubic-bezier(.3,1.7,.5,1),box-shadow .2s,background-color .2s}
+:root[data-glass] :is(.icon-button,.float .tool,.segmented button):active{transform:scale(1.12);background:var(--glass-strong);box-shadow:0 0 0 1px var(--rim-hi),0 4px 14px rgb(0 0 0 / .18)}
+:root[data-glass] :is(.prominent,#batchOpen,.section button,.batch button):active{transform:scale(.96)}
+:root[data-glass] .float .tool:hover:not(:disabled){background:var(--glass-strong)}
+/* Toggle button */
+#glass[aria-pressed=true]{background:var(--selected-quiet);color:var(--accent-text)}
+@media (prefers-reduced-motion:reduce){:root[data-glass] button{transition:none}:root[data-glass] button:active{transform:none}}
+/* Reduce Transparency: same shapes, solid surfaces */
+@media (prefers-reduced-transparency:reduce){
+  :root[data-glass] :is(.toolbar,.inspector,.float,.statusbar,#exportMenu,.pick-list,#batchDialog){
+    background:var(--panel);border-color:var(--line);backdrop-filter:none;-webkit-backdrop-filter:none}
+}
+/* Increase Contrast: a clear edge on every glass surface */
+@media (prefers-contrast:more){
+  :root[data-glass] :is(.toolbar,.inspector,.float,.statusbar,#exportMenu,.pick-list,#batchDialog){
+    background:var(--panel);border-color:var(--field-line);backdrop-filter:none;-webkit-backdrop-filter:none}
+}
 </style>
 <script>let t='dark';try{t=JSON.parse(localStorage.getItem('overlay-studio.theme'))??'dark'}catch{}if(t==='light'||t==='dark')document.documentElement.dataset.theme=t</script></head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><filter id="glassLens" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB" primitiveUnits="objectBoundingBox"><feImage x="0" y="0" width="1" height="1" preserveAspectRatio="none" result="h" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'%3E%3ClinearGradient id='g'%3E%3Cstop offset='0' stop-color='%23ff0000'/%3E%3Cstop offset='.1' stop-color='%23800000'/%3E%3Cstop offset='.9' stop-color='%23800000'/%3E%3Cstop offset='1' stop-color='%23000000'/%3E%3C/linearGradient%3E%3Crect width='100' height='100' fill='url(%23g)'/%3E%3C/svg%3E"/><feImage x="0" y="0" width="1" height="1" preserveAspectRatio="none" result="v" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' preserveAspectRatio='none'%3E%3ClinearGradient id='g' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%2300ff00'/%3E%3Cstop offset='.22' stop-color='%23008000'/%3E%3Cstop offset='.78' stop-color='%23008000'/%3E%3Cstop offset='1' stop-color='%23000000'/%3E%3C/linearGradient%3E%3Crect width='100' height='100' fill='url(%23g)'/%3E%3C/svg%3E"/><feComposite in="h" in2="v" operator="arithmetic" k2="1" k3="1" result="map"/><feDisplacementMap in="SourceGraphic" in2="map" scale=".06" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
 <div class="app" id="app">
 <header class="toolbar">
   <div class="brand"><svg class="mark" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="logoTile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3b8cff"/><stop offset="1" stop-color="#1a5fd0"/></linearGradient><clipPath id="logoScreen"><rect x="23" y="13" width="18" height="38" rx="4"/></clipPath></defs><rect width="64" height="64" rx="15" fill="url(#logoTile)"/><path fill="#ffffff" fill-rule="evenodd" d="M27 9h10a8 8 0 0 1 8 8v30a8 8 0 0 1-8 8H27a8 8 0 0 1-8-8V17a8 8 0 0 1 8-8zm0 4a4 4 0 0 0-4 4v30a4 4 0 0 0 4 4h10a4 4 0 0 0 4-4V17a4 4 0 0 0-4-4z"/><g clip-path="url(#logoScreen)" fill="#ffffff"><path fill-opacity=".28" d="M23 35L41 17v6L23 41z"/><path fill-opacity=".2" d="M23 45L41 27v2.5L23 47.5z"/></g><circle cx="32" cy="16.6" r="1.4" fill="#ffffff"/></svg><span class="brand-name">Overlay Studio</span></div>
@@ -246,6 +335,7 @@ button.link:hover:not(:disabled){background:transparent;text-decoration:underlin
     <button id="right" type="button" aria-label="Landscape Right" aria-pressed="false" title="Top of the device on the right"><span class="long">Landscape </span>Right</button>
   </div>
   <button class="icon-button" id="appearance" type="button" title="Appearance: System"><svg viewBox="0 0 16 16" aria-hidden="true"><g id="iconSystem"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor"/></g><g id="iconLight" hidden><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1 1M11.6 11.6l1 1M3.4 12.6l1-1M11.6 4.4l1-1"/></g><g id="iconDark" hidden><path d="M13 9.5A5.5 5.5 0 1 1 6.5 3a4.5 4.5 0 0 0 6.5 6.5z"/></g></svg><span class="sr-only" id="appearanceLabel">Appearance: System</span></button>
+  <button class="icon-button" id="glass" type="button" aria-pressed="false" aria-label="Liquid Glass" title="Liquid Glass: Off"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.9c2.5 3 4.1 5.2 4.1 7.3a4.1 4.1 0 0 1-8.2 0c0-2.1 1.6-4.3 4.1-7.3z"/><path d="M6.1 9.5a2 2 0 0 0 1.6 1.9"/></svg></button>
   <button class="prominent" id="toolbarExport" type="button" popovertarget="exportMenu" aria-haspopup="dialog" title="Export options">Export <svg class="chevron" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4"/></svg></button>
 </header>
 
@@ -2074,10 +2164,27 @@ function regionsOf(m) {
   if (m.cutout.shape !== 'none' && m.cutout.w > 0) list.push({...m.cutout, kind:'cutout'});
   return list;
 }
+// With Liquid Glass the canvas runs under the floating toolbar, settings panel
+// and status bar. The device is fitted to the part of the canvas left visible.
+function glassInsets() {
+  const out = {t:0, l:0, b:0};
+  if (!('glass' in document.documentElement.dataset)) return out;
+  const st = $('stage').getBoundingClientRect();
+  const over = (r, a, b) => r.width > 0 && r[a] > st[b];
+  const tb = document.querySelector('.toolbar').getBoundingClientRect();
+  const insp = document.querySelector('.inspector').getBoundingClientRect();
+  const bar = document.querySelector('.statusbar').getBoundingClientRect();
+  if (tb.bottom > st.top && tb.top < st.top + 40) out.t = Math.max(0, tb.bottom - st.top);
+  if (over(insp, 'right', 'left') && insp.left < st.left + 40 && insp.bottom > st.top + out.t) out.l = Math.max(0, insp.right - st.left);
+  if (bar.top < st.bottom && bar.bottom >= st.bottom - 12) out.b = Math.max(0, st.bottom - bar.top);
+  return out;
+}
 function padding() {
   const measure = $('measure').checked;
   const rows = model ? regionsOf(model).length : 1;
-  return {t: 64 + (measure ? 60 + 24*rows : 12), b: 64 + (measure ? 60 : 8), l: measure ? 56 : 24, r: measure ? 56 + 26*rows : 24};
+  const g = glassInsets(), stage = $('stage').parentElement.style;
+  stage.setProperty('--under-t', g.t + 'px'); stage.setProperty('--under-l', g.l + 'px'); stage.setProperty('--under-b', g.b + 'px');
+  return {t: g.t + 64 + (measure ? 60 + 24*rows : 12), b: g.b + 64 + (measure ? 60 : 8), l: g.l + (measure ? 56 : 24), r: measure ? 56 + 26*rows : 24};
 }
 function layout(zoom = view.zoom, panX = view.panX, panY = view.panY) {
   const stage = $('stage');
@@ -2457,6 +2564,34 @@ $('appearance').addEventListener('click', () => {
   theme = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length];
   applyTheme(theme);
 });
+
+// Liquid Glass: an optional look, off by default and remembered between visits.
+function applyGlass(on) {
+  if (on) document.documentElement.dataset.glass = '';
+  else delete document.documentElement.dataset.glass;
+  $('glass').setAttribute('aria-pressed', String(on));
+  $('glass').title = 'Liquid Glass: ' + (on ? 'On' : 'Off');
+  store.set('glass', on);
+}
+let glass = store.get('glass', false) === true;
+applyGlass(glass);
+$('glass').addEventListener('click', () => { applyGlass(glass = !glass); requestAnimationFrame(() => schedule()); });
+// Edge refraction needs SVG filters in backdrop-filter, which only Chromium draws.
+if (navigator.userAgentData?.brands?.some(b => /Chromium/.test(b.brand))) document.documentElement.classList.add('lens');
+// The specular sheen on each glass surface follows the pointer, like light on glass.
+let sheenFrame = 0, sheenX = 0, sheenY = 0;
+addEventListener('pointermove', e => {
+  sheenX = e.clientX; sheenY = e.clientY;
+  if (sheenFrame || !glass || matchMedia('(prefers-reduced-motion:reduce)').matches) return;
+  sheenFrame = requestAnimationFrame(() => {
+    sheenFrame = 0;
+    for (const el of document.querySelectorAll('.toolbar,.inspector,.float,.statusbar,#exportMenu:popover-open,.pick-list,#batchDialog[open]')) {
+      const r = el.getBoundingClientRect();
+      el.style.setProperty('--mx', (sheenX - r.left) + 'px');
+      el.style.setProperty('--my', (sheenY - r.top) + 'px');
+    }
+  });
+}, {passive:true});
 
 /* ---------- Start ---------- */
 

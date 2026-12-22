@@ -1472,10 +1472,27 @@ function regionsOf(m) {
   if (m.cutout.shape !== 'none' && m.cutout.w > 0) list.push({...m.cutout, kind:'cutout'});
   return list;
 }
+// With Liquid Glass the canvas runs under the floating toolbar, settings panel
+// and status bar. The device is fitted to the part of the canvas left visible.
+function glassInsets() {
+  const out = {t:0, l:0, b:0};
+  if (!('glass' in document.documentElement.dataset)) return out;
+  const st = $('stage').getBoundingClientRect();
+  const over = (r, a, b) => r.width > 0 && r[a] > st[b];
+  const tb = document.querySelector('.toolbar').getBoundingClientRect();
+  const insp = document.querySelector('.inspector').getBoundingClientRect();
+  const bar = document.querySelector('.statusbar').getBoundingClientRect();
+  if (tb.bottom > st.top && tb.top < st.top + 40) out.t = Math.max(0, tb.bottom - st.top);
+  if (over(insp, 'right', 'left') && insp.left < st.left + 40 && insp.bottom > st.top + out.t) out.l = Math.max(0, insp.right - st.left);
+  if (bar.top < st.bottom && bar.bottom >= st.bottom - 12) out.b = Math.max(0, st.bottom - bar.top);
+  return out;
+}
 function padding() {
   const measure = $('measure').checked;
   const rows = model ? regionsOf(model).length : 1;
-  return {t: 64 + (measure ? 60 + 24*rows : 12), b: 64 + (measure ? 60 : 8), l: measure ? 56 : 24, r: measure ? 56 + 26*rows : 24};
+  const g = glassInsets(), stage = $('stage').parentElement.style;
+  stage.setProperty('--under-t', g.t + 'px'); stage.setProperty('--under-l', g.l + 'px'); stage.setProperty('--under-b', g.b + 'px');
+  return {t: g.t + 64 + (measure ? 60 + 24*rows : 12), b: g.b + 64 + (measure ? 60 : 8), l: g.l + (measure ? 56 : 24), r: measure ? 56 + 26*rows : 24};
 }
 function layout(zoom = view.zoom, panX = view.panX, panY = view.panY) {
   const stage = $('stage');
@@ -1855,6 +1872,34 @@ $('appearance').addEventListener('click', () => {
   theme = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length];
   applyTheme(theme);
 });
+
+// Liquid Glass: an optional look, off by default and remembered between visits.
+function applyGlass(on) {
+  if (on) document.documentElement.dataset.glass = '';
+  else delete document.documentElement.dataset.glass;
+  $('glass').setAttribute('aria-pressed', String(on));
+  $('glass').title = 'Liquid Glass: ' + (on ? 'On' : 'Off');
+  store.set('glass', on);
+}
+let glass = store.get('glass', false) === true;
+applyGlass(glass);
+$('glass').addEventListener('click', () => { applyGlass(glass = !glass); requestAnimationFrame(() => schedule()); });
+// Edge refraction needs SVG filters in backdrop-filter, which only Chromium draws.
+if (navigator.userAgentData?.brands?.some(b => /Chromium/.test(b.brand))) document.documentElement.classList.add('lens');
+// The specular sheen on each glass surface follows the pointer, like light on glass.
+let sheenFrame = 0, sheenX = 0, sheenY = 0;
+addEventListener('pointermove', e => {
+  sheenX = e.clientX; sheenY = e.clientY;
+  if (sheenFrame || !glass || matchMedia('(prefers-reduced-motion:reduce)').matches) return;
+  sheenFrame = requestAnimationFrame(() => {
+    sheenFrame = 0;
+    for (const el of document.querySelectorAll('.toolbar,.inspector,.float,.statusbar,#exportMenu:popover-open,.pick-list,#batchDialog[open]')) {
+      const r = el.getBoundingClientRect();
+      el.style.setProperty('--mx', (sheenX - r.left) + 'px');
+      el.style.setProperty('--my', (sheenY - r.top) + 'px');
+    }
+  });
+}, {passive:true});
 
 /* ---------- Start ---------- */
 
