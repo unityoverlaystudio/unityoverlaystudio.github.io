@@ -103,6 +103,11 @@ kbd{font:inherit;font-size:11px;opacity:.75;margin-left:6px}
 .float .sep{width:1px;height:22px;background:var(--line);margin:0 4px}
 .float .segmented{border-radius:999px}
 .float .segmented button{border-radius:999px;min-width:72px}
+.camera-row{display:flex;align-items:center;gap:4px}
+.camera-row[hidden]{display:none}
+.switch:has(input:disabled){opacity:.4;cursor:default}
+.switch input:disabled{cursor:default}
+.float.top{flex-wrap:wrap;justify-content:center;width:max-content}
 .float .tool{width:34px;height:34px;min-height:34px;padding:0;border-radius:999px;border:0;background:transparent;display:grid;place-items:center}
 .float .tool:hover:not(:disabled){background:var(--hover)}
 .float .tool svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
@@ -305,6 +310,8 @@ fieldset.data:not(:disabled){box-shadow:inset 3px 0 0 var(--accent)}
     <label class="field"><span>Color</span><input id="color" type="color" value="#151515"></label>
     <div class="inline"><label class="check"><input id="edge" type="checkbox" checked>Edge highlight</label><label class="sr-only" for="edgeColor">Edge highlight color</label><input id="edgeColor" type="color" value="#f7f7f7"></div>
     <div class="grid2"><label class="field"><span>Edge width</span><span class="unit" data-unit="px"><input id="edgeWidth" type="number" min="1" max="64" value="6"></span></label></div>
+    <div class="inline"><label class="check"><input id="cornerFill" type="checkbox" checked>Fill outside the body</label><label class="sr-only" for="cornerFillColor">Outside fill color</label><input id="cornerFillColor" type="color" value="#2d2d2d"></div>
+    <p class="note">Unity draws the game as a full rectangle. This fills every transparent area outside the body with Unity’s background color, so its corners don’t show.</p>
   </section>
   <p class="credit">Measurements from <a href="https://safearea.info/" target="_blank" rel="noopener">SafeArea.info</a>. Body sizes from Wikipedia’s iPhone and iPad model lists.</p>
 
@@ -324,7 +331,11 @@ fieldset.data:not(:disabled){box-shadow:inset 3px 0 0 var(--accent)}
       <span class="sep"></span>
       <label class="switch"><input id="measure" type="checkbox" role="switch" checked>Measurements</label>
       <span class="sep" id="cameraSep" hidden></span>
-      <label class="switch" id="cameraRow" hidden title="Turn off for an under-display camera"><input id="camera" type="checkbox" role="switch" checked>Camera</label>
+      <span class="camera-row" id="cameraRow" hidden>
+        <label class="switch"><input id="camera" type="checkbox" role="switch" checked>Camera</label>
+        <span class="camera-row" id="underRow" hidden><span class="sep"></span>
+        <label class="switch" title="Draw the camera as a faint marker the game shows through"><input id="underCamera" type="checkbox" role="switch">Under Display</label></span>
+      </span>
     </div>
     <div class="float bottom" role="toolbar" aria-label="Zoom and rotation">
       <button class="tool" id="zoomOut" type="button" aria-label="Zoom Out" title="Zoom Out (−)"><svg viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M12.5 12.5l4.5 4.5M6 8.5h5"/></svg></button>

@@ -424,7 +424,8 @@ function frameOptions() {
     end: px('bezelEnd', 0, 1024, 0),
     color: $('color').value,
     edge: $('edge').checked ? $('edgeColor').value : null,
-    edgeWidth: px('edgeWidth', 1, 64, 6)
+    edgeWidth: px('edgeWidth', 1, 64, 6),
+    fill: $('cornerFill').checked ? $('cornerFillColor').value : null
   };
 }
 
@@ -550,26 +551,68 @@ function cutoutShape(m, orient) {
   return {x,y,w,h,radii};
 }
 
-// Under-display cameras can be hidden from the overlay, per device and display
-// mode. A notch is part of the bezel, so it always shows. The .device file
-// keeps the cutout either way.
+// How the camera is drawn, per device and display mode: shown as a hole or
+// pill, as a faint marker for an under-display camera (the game shows
+// through, so it stays identifiable in Unity), or left out. A notch is part
+// of the bezel, so it always shows. The .device file keeps the cutout either way.
+const CAMERA_STATES = ['show', 'under', 'hide'];
+// Displays with an under-display camera start in that state. The iPhone Duo's
+// inner camera only shows while it's in use (SafeArea.info's "Inner Camera").
+const UNDER_DISPLAY = {'iphone-duo':['Partially Open','Fully Open'], 'galaxy-z-fold6':['Open']};
 const hasCamera = m => m.cutout.shape !== 'none' && m.cutout.shape !== 'notch';
-const cameraHidden = (mode = currentMode()) => Boolean(mode && store.get('hiddenCameras', {})[selected]?.[mode.name]);
-const showsCutout = m => !(hasCamera(m) && cameraHidden());
+function cameraState(mode = currentMode()) {
+  if (!mode) return 'show';
+  const saved = store.get('cameraStates', {})[selected]?.[mode.name];
+  const under = hasUnderCamera(mode);
+  if (CAMERA_STATES.includes(saved)) return saved === 'under' && !under ? 'show' : saved;
+  // Earlier versions only had on and off.
+  if (store.get('hiddenCameras', {})[selected]?.[mode.name]) return 'hide';
+  return under ? 'under' : 'show';
+}
+function hasUnderCamera(mode = currentMode()) {
+  return Boolean(mode?.portrait?.cutout?.under || UNDER_DISPLAY[selected]?.includes(mode?.name));
+}
+const cameraOf = m => hasCamera(m) ? cameraState() : 'show';
+const showsCutout = m => cameraOf(m) === 'show';
 function showCamera() {
   const on = Boolean(drafts) && hasCamera(drafts.portrait);
   $('cameraRow').hidden = $('cameraSep').hidden = !on;
-  $('camera').checked = !cameraHidden();
+  const state = cameraState();
+  $('camera').checked = state !== 'hide';
+  // Only a display with an under-display camera offers the switch. With the
+  // camera off it stays in view, dimmed and on, so the camera comes back as
+  // an under-display one.
+  $('underRow').hidden = !hasUnderCamera();
+  $('underCamera').disabled = state === 'hide';
+  $('underCamera').checked = state === 'under' || state === 'hide';
 }
-$('camera').addEventListener('input', () => {
-  const all = store.get('hiddenCameras', {});
+// Two switches set one state: Camera off hides it; on, Under Display picks
+// the faint marker over the solid hole.
+function setCameraState() {
+  const state = !$('camera').checked ? 'hide' : $('underCamera').checked && hasUnderCamera() ? 'under' : 'show';
   const name = currentMode().name;
+  const all = store.get('cameraStates', {});
   all[selected] ??= {};
-  if ($('camera').checked) delete all[selected][name]; else all[selected][name] = true;
-  if (!Object.keys(all[selected]).length) delete all[selected];
-  store.set('hiddenCameras', all);
+  all[selected][name] = state;
+  store.set('cameraStates', all);
+  const old = store.get('hiddenCameras', {});
+  if (old[selected]) { delete old[selected][name]; store.set('hiddenCameras', old); }
   schedule();
-});
+}
+$('camera').addEventListener('input', setCameraState);
+$('underCamera').addEventListener('input', setCameraState);
+
+// An under-display camera: a see-through disc with a light ring, centred on
+// the camera's area, so the game shows through but the spot is easy to find.
+function underCamera(m, orient, ox, oy) {
+  if (cameraOf(m) !== 'under') return null;
+  const cut = cutoutShape(m, orient);
+  if (!cut) return null;
+  const r = Math.min(cut.w, cut.h) / 2;
+  const lens = m.cutout.shape === 'pill' ? islandLens(m, orient) : null;
+  const cx = lens ? lens.cx : cut.x + cut.w/2, cy = lens ? lens.cy : cut.y + cut.h/2;
+  return {cx:ox+cx, cy:oy+cy, r, ring:Math.max(1.5, r*.12)};
+}
 
 // A notch hangs from the bezel: rounded lower corners and small curved
 // shoulders where it meets the screen edge. Other cutouts are rounded boxes.
@@ -631,6 +674,13 @@ function paint(canvas, scale, {m = model, orient = orientation, guide = false, g
   const frame = frameOutlines(m, sz, options);
   if (frame) {
     ctx.save();
+    // Unity draws the game as a full rectangle under the overlay, and the
+    // body's corners curve inside it. Fill everything outside the body with
+    // Unity's background so no transparent pixel is left but the screen.
+    if (options.fill) {
+      ctx.fillStyle = options.fill;
+      ctx.fillRect(0, 0, width, height);
+    }
     ctx.fillStyle = frame.inner ? options.edge : options.color;
     ctx.fill(outlinePath(frame.body));
     if (frame.inner) {
@@ -692,6 +742,13 @@ function paint(canvas, scale, {m = model, orient = orientation, guide = false, g
       ctx.beginPath(); ctx.arc(bx+cx-r*.32, by+cy-r*.32, r*.16, 0, Math.PI*2); ctx.fill();
     }
   }
+  const under = underCamera(m, orient, bx, by);
+  if (under) {
+    const {cx, cy, r, ring} = under;
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI*2);
+    ctx.fillStyle = 'rgb(0 0 0 / .3)'; ctx.fill();
+    ctx.lineWidth = ring; ctx.strokeStyle = 'rgb(255 255 255 / .6)'; ctx.stroke();
+  }
   ctx.restore();
 }
 
@@ -719,6 +776,7 @@ function buildSVG(m, orient, guide) {
     `<clipPath id="screen"><path d="${d}"/></clipPath></defs>`];
   if (frame) {
     out.push(`<g mask="url(#frame)">`);
+    if (options.fill) out.push(`<rect width="${W}" height="${H}" fill="${options.fill}"/>`);
     out.push(`<path d="${outlineD(frame.body)}" fill="${frame.inner ? options.edge : options.color}"/>`);
     if (frame.inner) out.push(`<path d="${outlineD(frame.inner)}" fill="${options.color}"/>`);
     out.push('</g>');
@@ -737,6 +795,8 @@ function buildSVG(m, orient, guide) {
     out.push(`<circle cx="${num(bx+cx)}" cy="${num(by+cy)}" r="${num(r)}" fill="url(#lens)" stroke="#1a1e26" stroke-width="${num(short*.045)}"/>`);
     out.push(`<circle cx="${num(bx+cx-r*.32)}" cy="${num(by+cy-r*.32)}" r="${num(r*.16)}" fill="#788cc8" fill-opacity=".35"/>`);
   }
+  const under = underCamera(m, orient, bx, by);
+  if (under) out.push(`<circle cx="${num(under.cx)}" cy="${num(under.cy)}" r="${num(under.r)}" fill="#000" fill-opacity=".3" stroke="#fff" stroke-opacity=".6" stroke-width="${num(under.ring)}"/>`);
   out.push('</g></svg>');
   return out.join('\n');
 }
@@ -1249,8 +1309,8 @@ for (const id of orientations) $(id).addEventListener('click',()=>{orientation=i
 for (const id of ['guides','measure']) $(id).addEventListener('input',schedule);
 for (const id of ['bezelSide','bezelEnd']) $(id).addEventListener('input',()=>{ showBezel(); schedule(); });
 $('resetBezel').addEventListener('click',()=>{ setBezel(currentMode()); schedule(); });
-for (const id of ['color','edge','edgeColor','edgeWidth']) $(id).addEventListener('input',()=>{
-  store.set('frame',{color:$('color').value, edge:$('edge').checked, edgeColor:$('edgeColor').value, edgeWidth:$('edgeWidth').value});
+for (const id of ['color','edge','edgeColor','edgeWidth','cornerFill','cornerFillColor']) $(id).addEventListener('input',()=>{
+  store.set('frame',{color:$('color').value, edge:$('edge').checked, edgeColor:$('edgeColor').value, edgeWidth:$('edgeWidth').value, fill:$('cornerFill').checked, fillColor:$('cornerFillColor').value});
   schedule();
 });
 $('centerCut').addEventListener('change',updateGeometry);
@@ -1401,7 +1461,7 @@ $('appearance').addEventListener('click', () => {
 /* ---------- Start ---------- */
 
 const savedFrame = store.get('frame');
-if (savedFrame) { $('color').value = savedFrame.color; $('edge').checked = savedFrame.edge; $('edgeColor').value = savedFrame.edgeColor; if (savedFrame.edgeWidth) $('edgeWidth').value = savedFrame.edgeWidth; }
+if (savedFrame) { $('color').value = savedFrame.color; $('edge').checked = savedFrame.edge; $('edgeColor').value = savedFrame.edgeColor; if (savedFrame.edgeWidth) $('edgeWidth').value = savedFrame.edgeWidth; if (savedFrame.fill === false) $('cornerFill').checked = false; if (savedFrame.fillColor) $('cornerFillColor').value = savedFrame.fillColor; }
 const savedFormat = document.querySelector(`input[name=format][value="${store.get('format','png')}"]`);
 if (savedFormat) savedFormat.checked = true;
 applyTheme(theme);
