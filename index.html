@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="Build transparent device overlays and .device files for Unity Device Simulator."><meta name="color-scheme" content="light dark"><title>Overlay Studio</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="Build transparent device overlays and .device files for Unity Device Simulator."><meta name="color-scheme" content="light dark"><title>Overlay Studio</title><link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=&quot;http://www.w3.org/2000/svg&quot; viewBox=&quot;0 0 64 64&quot;%3E%3Cdefs%3E%3ClinearGradient id=&quot;tile&quot; x1=&quot;0&quot; y1=&quot;0&quot; x2=&quot;0&quot; y2=&quot;1&quot;%3E%3Cstop offset=&quot;0&quot; stop-color=&quot;%233b8cff&quot;/%3E%3Cstop offset=&quot;1&quot; stop-color=&quot;%231a5fd0&quot;/%3E%3C/linearGradient%3E%3CclipPath id=&quot;screen&quot;%3E%3Crect x=&quot;23&quot; y=&quot;13&quot; width=&quot;18&quot; height=&quot;38&quot; rx=&quot;4&quot;/%3E%3C/clipPath%3E%3C/defs%3E%3Crect width=&quot;64&quot; height=&quot;64&quot; rx=&quot;15&quot; fill=&quot;url(%23tile)&quot;/%3E%3Cpath fill=&quot;%23ffffff&quot; fill-rule=&quot;evenodd&quot; d=&quot;M27 9h10a8 8 0 0 1 8 8v30a8 8 0 0 1-8 8H27a8 8 0 0 1-8-8V17a8 8 0 0 1 8-8zm0 4a4 4 0 0 0-4 4v30a4 4 0 0 0 4 4h10a4 4 0 0 0 4-4V17a4 4 0 0 0-4-4z&quot;/%3E%3Cg clip-path=&quot;url(%23screen)&quot; fill=&quot;%23ffffff&quot;%3E%3Cpath fill-opacity=&quot;.28&quot; d=&quot;M23 35L41 17v6L23 41z&quot;/%3E%3Cpath fill-opacity=&quot;.2&quot; d=&quot;M23 45L41 27v2.5L23 47.5z&quot;/%3E%3C/g%3E%3Ccircle cx=&quot;32&quot; cy=&quot;16.6&quot; r=&quot;1.4&quot; fill=&quot;%23ffffff&quot;/%3E%3C/svg%3E">
 <style>
 :root{
   color-scheme:light dark;
@@ -59,8 +59,7 @@ select{cursor:pointer}
 
 /* Toolbar */
 .brand{display:flex;align-items:center;gap:8px;font-weight:600;white-space:nowrap}
-.mark{width:20px;height:20px;border-radius:5px;background:var(--accent);display:grid;place-items:center}
-.mark i{width:8px;height:13px;border:1.5px solid var(--panel);border-radius:2.5px}
+.mark{width:22px;height:22px;flex:none;display:block}
 .title{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
 .title h1{font-size:13px;font-weight:600;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .title select{max-width:220px;flex:none}
@@ -238,7 +237,7 @@ button.link:hover:not(:disabled){background:transparent;text-decoration:underlin
 <body>
 <div class="app" id="app">
 <header class="toolbar">
-  <div class="brand"><span class="mark" aria-hidden="true"><i></i></span><span class="brand-name">Overlay Studio</span></div>
+  <div class="brand"><svg class="mark" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="logoTile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3b8cff"/><stop offset="1" stop-color="#1a5fd0"/></linearGradient><clipPath id="logoScreen"><rect x="23" y="13" width="18" height="38" rx="4"/></clipPath></defs><rect width="64" height="64" rx="15" fill="url(#logoTile)"/><path fill="#ffffff" fill-rule="evenodd" d="M27 9h10a8 8 0 0 1 8 8v30a8 8 0 0 1-8 8H27a8 8 0 0 1-8-8V17a8 8 0 0 1 8-8zm0 4a4 4 0 0 0-4 4v30a4 4 0 0 0 4 4h10a4 4 0 0 0 4-4V17a4 4 0 0 0-4-4z"/><g clip-path="url(#logoScreen)" fill="#ffffff"><path fill-opacity=".28" d="M23 35L41 17v6L23 41z"/><path fill-opacity=".2" d="M23 45L41 27v2.5L23 47.5z"/></g><circle cx="32" cy="16.6" r="1.4" fill="#ffffff"/></svg><span class="brand-name">Overlay Studio</span></div>
   <span class="divider" aria-hidden="true"></span>
   <div class="title"><h1 id="deviceName">Device</h1><span class="badge" id="editedBadge" hidden>Edited</span></div>
   <div class="segmented" role="group" aria-label="Orientation">
@@ -652,20 +651,65 @@ function fillBrands() {
 }
 
 // The device list shows one brand at a time, grouped by family.
+// The Device list groups phones by series (iPhone 17 Series, Galaxy S26
+// Series, Pixel 11 Series), newest series first, and iPads by line (Pro, Air,
+// mini, iPad). Within a group the top model comes first. Each device's own
+// category is unchanged.
+//
+// listGroup gives a device's group: its label, its section (the order of the
+// brand's lines), its series number (newer first) and the device's rank in it.
+function listGroup(d) {
+  const name = d.name, num = n => Number(n);
+  const tier = (...tests) => { const i = tests.findIndex(test => test.test(name)); return i < 0 ? tests.length : i; };
+  if (d.category === 'iPhone') {
+    if (d.fold) return {label:'iPhone Duo', section:0, series:0, rank:0};
+    const rank = tier(/(Pro|XS) Max$/, / Pro$/, /^iPhone Air$/, / Plus$/, /^iPhone (\d+s?|X[SR]?)$/, / mini$/, /\de$/);
+    if (/^iPhone SE\b/.test(name)) return {label:'iPhone SE', section:2, series:0, rank};
+    if (name === 'iPhone Air') return {label:'iPhone 17 Series', section:1, series:17, rank};
+    if (/^iPhone X/.test(name)) return {label:'iPhone X Series', section:1, series:10, rank};
+    const [, n, s] = name.match(/^iPhone (\d+)(s?)/);
+    return {label:n === '5' ? 'iPhone 5s' : `iPhone ${n}${s} Series`, section:1, series:num(n) + (s ? .5 : 0), rank};
+  }
+  if (d.category === 'iPad') {
+    const lines = ['iPad Pro', 'iPad Air', 'iPad mini'];
+    const i = lines.findIndex(line => name === line || name.startsWith(line + ' '));
+    return {label:i < 0 ? 'iPad' : lines[i], section:3 + (i < 0 ? 3 : i), series:0, rank:0};
+  }
+  let m;
+  if ((m = name.match(/^Galaxy S(\d+)/))) return {label:`Galaxy S${m[1]} Series`, section:0, series:num(m[1]), rank:tier(/ Ultra$/, /\+$/, / Edge$/, /\d$/, / FE$/)};
+  if ((m = name.match(/^Galaxy Z (?:Fold|Flip)(\d+)/))) return {label:`Galaxy Z Fold${m[1]} and Z Flip${m[1]}`, section:1, series:num(m[1]), rank:tier(/Fold\d+ Ultra$/, /Fold\d+$/, /Flip\d+$/, /Flip\d+ FE$/)};
+  if (/^Galaxy A/.test(name)) return {label:'Galaxy A', section:2, series:0, rank:0};
+  if ((m = name.match(/^Pixel (\d+)/))) return {label:`Pixel ${m[1]} Series`, section:0, series:num(m[1]), rank:tier(/ Pro XL$/, / Pro$/, /\d$/, /\da$/, / Pro Fold$/)};
+  if (/^Pixel Fold$/.test(name)) return {label:'Pixel Fold', section:1, series:0, rank:0};
+  if ((m = name.match(/^Vivo X(\d+)/))) return {label:`Vivo X${m[1]} Series`, section:0, series:num(m[1]), rank:tier(/ Pro Max$/, / Pro$/, /\d$/)};
+  if ((m = name.match(/^Oppo Find X(\d+)/))) return {label:`Find X${m[1]} Series`, section:0, series:num(m[1]), rank:tier(/ (Ultra|Pro Max)$/, / Pro$/, /\d$/)};
+  if ((m = name.match(/^Oppo Reno(\d+)/))) return {label:`Reno${m[1]} Series`, section:3, series:num(m[1]), rank:tier(/ Pro$/, /\d$/)};
+  const lines = d.brand === 'Vivo'
+    ? [['X Fold', d.fold === 'book'], ['X Flip', d.fold === 'flip'], ['V Series', /^Vivo V\d/.test(name)], ['Y Series', /^Vivo Y\d/.test(name)], ['T Series', /^Vivo T\d/.test(name)], ['iQOO', /iQOO/.test(name)]]
+    : d.brand === 'Oppo'
+    ? [['Find N', d.fold === 'book'], ['Find N Flip', d.fold === 'flip'], ['Reno', false], ['A Series', /^Oppo A\d/.test(name)], ['K Series', /^Oppo K\d/.test(name)]]
+    : [];
+  const i = lines.findIndex(([, hit]) => hit);
+  return i < 0 ? {label:d.category, section:9, series:0, rank:0} : {label:lines[i][0], section:1 + i, series:0, rank:0};
+}
 function fillDevices() {
   const select = $('device');
   const brand = $('brand').value;
   const groups = new Map();
+  let order = 0;
   for (const device of catalog.values()) {
     if ((device.brand ?? 'Apple') !== brand) continue;
-    if (!groups.has(device.category)) groups.set(device.category, []);
-    groups.get(device.category).push(device);
+    const g = listGroup(device);
+    if (!groups.has(g.label)) groups.set(g.label, {...g, first:order, devices:[]});
+    groups.get(g.label).devices.push({device, rank:g.rank, order:order++});
   }
+  const ordered = [...groups.values()].sort((a, b) => a.section - b.section || b.series - a.series || a.first - b.first);
   select.replaceChildren();
-  for (const [category, devices] of groups) {
+  for (const g of ordered) {
     const group = document.createElement('optgroup');
-    group.label = category;
-    for (const device of devices) group.append(new Option(device.name + (hasOverride(device.id) ? ' (edited)' : ''), device.id));
+    group.label = g.label;
+    g.devices.sort((a, b) => a.rank - b.rank || a.order - b.order);
+    for (const {device} of g.devices) group.append(new Option(device.name + (hasOverride(device.id) ? ' (edited)' : ''), device.id));
     select.append(group);
   }
   select.value = selected;

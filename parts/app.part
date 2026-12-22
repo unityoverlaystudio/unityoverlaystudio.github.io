@@ -49,20 +49,65 @@ function fillBrands() {
 }
 
 // The device list shows one brand at a time, grouped by family.
+// The Device list groups phones by series (iPhone 17 Series, Galaxy S26
+// Series, Pixel 11 Series), newest series first, and iPads by line (Pro, Air,
+// mini, iPad). Within a group the top model comes first. Each device's own
+// category is unchanged.
+//
+// listGroup gives a device's group: its label, its section (the order of the
+// brand's lines), its series number (newer first) and the device's rank in it.
+function listGroup(d) {
+  const name = d.name, num = n => Number(n);
+  const tier = (...tests) => { const i = tests.findIndex(test => test.test(name)); return i < 0 ? tests.length : i; };
+  if (d.category === 'iPhone') {
+    if (d.fold) return {label:'iPhone Duo', section:0, series:0, rank:0};
+    const rank = tier(/(Pro|XS) Max$/, / Pro$/, /^iPhone Air$/, / Plus$/, /^iPhone (\d+s?|X[SR]?)$/, / mini$/, /\de$/);
+    if (/^iPhone SE\b/.test(name)) return {label:'iPhone SE', section:2, series:0, rank};
+    if (name === 'iPhone Air') return {label:'iPhone 17 Series', section:1, series:17, rank};
+    if (/^iPhone X/.test(name)) return {label:'iPhone X Series', section:1, series:10, rank};
+    const [, n, s] = name.match(/^iPhone (\d+)(s?)/);
+    return {label:n === '5' ? 'iPhone 5s' : `iPhone ${n}${s} Series`, section:1, series:num(n) + (s ? .5 : 0), rank};
+  }
+  if (d.category === 'iPad') {
+    const lines = ['iPad Pro', 'iPad Air', 'iPad mini'];
+    const i = lines.findIndex(line => name === line || name.startsWith(line + ' '));
+    return {label:i < 0 ? 'iPad' : lines[i], section:3 + (i < 0 ? 3 : i), series:0, rank:0};
+  }
+  let m;
+  if ((m = name.match(/^Galaxy S(\d+)/))) return {label:`Galaxy S${m[1]} Series`, section:0, series:num(m[1]), rank:tier(/ Ultra$/, /\+$/, / Edge$/, /\d$/, / FE$/)};
+  if ((m = name.match(/^Galaxy Z (?:Fold|Flip)(\d+)/))) return {label:`Galaxy Z Fold${m[1]} and Z Flip${m[1]}`, section:1, series:num(m[1]), rank:tier(/Fold\d+ Ultra$/, /Fold\d+$/, /Flip\d+$/, /Flip\d+ FE$/)};
+  if (/^Galaxy A/.test(name)) return {label:'Galaxy A', section:2, series:0, rank:0};
+  if ((m = name.match(/^Pixel (\d+)/))) return {label:`Pixel ${m[1]} Series`, section:0, series:num(m[1]), rank:tier(/ Pro XL$/, / Pro$/, /\d$/, /\da$/, / Pro Fold$/)};
+  if (/^Pixel Fold$/.test(name)) return {label:'Pixel Fold', section:1, series:0, rank:0};
+  if ((m = name.match(/^Vivo X(\d+)/))) return {label:`Vivo X${m[1]} Series`, section:0, series:num(m[1]), rank:tier(/ Pro Max$/, / Pro$/, /\d$/)};
+  if ((m = name.match(/^Oppo Find X(\d+)/))) return {label:`Find X${m[1]} Series`, section:0, series:num(m[1]), rank:tier(/ (Ultra|Pro Max)$/, / Pro$/, /\d$/)};
+  if ((m = name.match(/^Oppo Reno(\d+)/))) return {label:`Reno${m[1]} Series`, section:3, series:num(m[1]), rank:tier(/ Pro$/, /\d$/)};
+  const lines = d.brand === 'Vivo'
+    ? [['X Fold', d.fold === 'book'], ['X Flip', d.fold === 'flip'], ['V Series', /^Vivo V\d/.test(name)], ['Y Series', /^Vivo Y\d/.test(name)], ['T Series', /^Vivo T\d/.test(name)], ['iQOO', /iQOO/.test(name)]]
+    : d.brand === 'Oppo'
+    ? [['Find N', d.fold === 'book'], ['Find N Flip', d.fold === 'flip'], ['Reno', false], ['A Series', /^Oppo A\d/.test(name)], ['K Series', /^Oppo K\d/.test(name)]]
+    : [];
+  const i = lines.findIndex(([, hit]) => hit);
+  return i < 0 ? {label:d.category, section:9, series:0, rank:0} : {label:lines[i][0], section:1 + i, series:0, rank:0};
+}
 function fillDevices() {
   const select = $('device');
   const brand = $('brand').value;
   const groups = new Map();
+  let order = 0;
   for (const device of catalog.values()) {
     if ((device.brand ?? 'Apple') !== brand) continue;
-    if (!groups.has(device.category)) groups.set(device.category, []);
-    groups.get(device.category).push(device);
+    const g = listGroup(device);
+    if (!groups.has(g.label)) groups.set(g.label, {...g, first:order, devices:[]});
+    groups.get(g.label).devices.push({device, rank:g.rank, order:order++});
   }
+  const ordered = [...groups.values()].sort((a, b) => a.section - b.section || b.series - a.series || a.first - b.first);
   select.replaceChildren();
-  for (const [category, devices] of groups) {
+  for (const g of ordered) {
     const group = document.createElement('optgroup');
-    group.label = category;
-    for (const device of devices) group.append(new Option(device.name + (hasOverride(device.id) ? ' (edited)' : ''), device.id));
+    group.label = g.label;
+    g.devices.sort((a, b) => a.rank - b.rank || a.order - b.order);
+    for (const {device} of g.devices) group.append(new Option(device.name + (hasOverride(device.id) ? ' (edited)' : ''), device.id));
     select.append(group);
   }
   select.value = selected;
