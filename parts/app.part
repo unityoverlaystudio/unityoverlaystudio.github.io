@@ -15,7 +15,7 @@ const store = {
   }
 };
 
-const BRANDS = ['Apple','Samsung','Google','vivo','OPPO'];
+const BRANDS = ['Apple','Samsung','Google','Vivo','Oppo'];
 const FALLBACK_PPI = {iPhone:460,iPad:264};
 
 const presets = [
@@ -109,7 +109,7 @@ function setEditing(on) {
   $('saveEdit').hidden = $('cancelEdit').hidden = !on;
   $('brand').disabled = $('device').disabled = $('mode').disabled = on;
   showEditState();
-  showFoldBar();
+  showFoldBar(); showZoomBar();
   if (on) $('deviceData').querySelector('input:not(:disabled)')?.focus();
 }
 function showEditState() {
@@ -240,7 +240,7 @@ function loadMode(resetBezel) {
     showBezel();
   }
   showEditState();
-  showFoldBar();
+  showFoldBar(); showZoomBar();
   delete $('stage').dataset.state;
   refreshUnityDefaults();
   showOrientation();
@@ -328,7 +328,6 @@ function setModes(entries, preserveName) {
   $('mode').replaceChildren(...entries.map((entry,i)=>new Option(entry.name,String(i))));
   const matching = entries.findIndex(entry=>entry.name===preserveName);
   $('mode').value = String(Math.max(0,matching));
-  $('modeRow').hidden = entries.length < 2;
 }
 
 /* ---------- Loading device data ---------- */
@@ -350,7 +349,8 @@ function loadDevice() {
     // SafeArea.info covers Apple only; these come with the page.
     setModes(device.modes);
     loadMode(true);
-    setSource('Screen and body size from GSMArena · corners and camera estimated');
+    const from = device.source?.includes('store.google.com') ? 'the Google Store' : 'GSMArena';
+    setSource(`Screen and body size from ${from} · corners and camera estimated`);
     setExportEnabled(true);
     return;
   }
@@ -368,13 +368,18 @@ function loadDevice() {
   fetchLive(device, token, cached);
 }
 
+// Display modes left out even when SafeArea.info lists them. The iPhone Duo's
+// Partially Open screen doesn't work in the Unity Device Simulator.
+const DROPPED_MODES = {'iphone-duo':['Partially Open']};
+const keptModes = (id, entries) => entries.filter(entry => !DROPPED_MODES[id]?.includes(entry.name));
+
 async function fetchLive(device, token, cached) {
   try {
     const response = await fetch(origin + device.id + '.md', {signal:AbortSignal.timeout(7000)});
     if (!response.ok) throw new Error('Device data unavailable');
     const text = await response.text();
     if (request !== token) return;
-    const entries = deviceModes(text, pixelPresets.get(device.id));
+    const entries = keptModes(device.id, deviceModes(text, pixelPresets.get(device.id)));
     if (!entries.length) throw new Error('Device format unsupported');
     const ppi = Number(text.match(/\|\s*Pixel density\s*\|\s*([\d.]+)\s*ppi/)?.[1]);
     if (ppi) device.ppi = ppi;
@@ -562,7 +567,7 @@ const cameraChoices = {};
 try { for (const key of ['cameraStates', 'hiddenCameras']) localStorage.removeItem('overlay-studio.' + key); } catch {}
 // Displays with an under-display camera start in that state. The iPhone Duo's
 // inner camera only shows while it's in use (SafeArea.info's "Inner Camera").
-const UNDER_DISPLAY = {'iphone-duo':['Partially Open','Fully Open'], 'galaxy-z-fold6':['Open']};
+const UNDER_DISPLAY = {'iphone-duo':['Fully Open'], 'galaxy-z-fold6':['Open']};
 const hasCamera = m => m.cutout.shape !== 'none' && m.cutout.shape !== 'notch';
 function cameraState(mode = currentMode()) {
   if (!mode) return 'show';
@@ -996,59 +1001,380 @@ async function withMode(index, fn, orient) {
 
 const bothScreens = () => Boolean(foldOf()) && closedIndex() >= 0 && openIndex() >= 0;
 
+// Everything one export makes for the device set up now: its files, the name
+// to save them under, and a line for the user. Foldables can bundle both screens.
+async function exportSet(fmt) {
+  if (bothScreens() && $('bothScreens').checked) {
+    // Cover display first, then the open one.
+    const each = async fn => {
+      const out = [];
+      for (const index of [closedIndex(), openIndex()])
+        out.push(await withMode(index, () => fn(modes[index]), naturalOrient(modes[index])));
+      return out;
+    };
+    let files, overlays;
+    if (fmt === 'png' || fmt === 'svg') files = (await each(() => exportFiles(fmt))).flat();
+    else {
+      const parts = await each(async mode => {
+        const overlay = `${baseName()}-overlay.png`;
+        return {screen:unityScreen(overlay, mode.name), overlay, png:fmt === 'bundle' && await naturalOverlay()};
+      });
+      files = [{name:`${selected}.device`, blob:jsonBlob(unityDevice(parts.map(part => part.screen)))}];
+      overlays = parts.map(part => part.overlay);
+      if (fmt === 'bundle') files.push(...parts.map(part => ({name:part.overlay, blob:part.png})));
+    }
+    const name = fmt === 'device' ? files[0].name : `${selected}-open-and-folded-${fmt === 'bundle' ? 'unity' : fmt}.zip`;
+    const message = fmt === 'device'
+      ? `Saved ${name} with both screens. It expects ${overlays.join(' and ')} beside it.`
+      : `Saved ${name}: ${files.map(f => f.name).join(', ')}.`;
+    return {files, name, message};
+  }
+  const files = await exportFiles(fmt);
+  if (files.length === 1) return {files, name:files[0].name, message:fmt === 'device'
+    ? `Saved ${files[0].name}. It expects ${baseName()}-overlay.png beside it.`
+    : `Saved ${files[0].name}`};
+  const name = `${baseName()}-unity.zip`;
+  return {files, name, message:`Saved ${name}: ${files.map(f => f.name).join(' and ')}.`};
+}
+const zipEntries = (files, folder = '') => Promise.all(files.map(async f => ({name:folder + f.name, bytes:new Uint8Array(await f.blob.arrayBuffer())})));
+const exportError = error => error instanceof RangeError
+  ? 'Too large to export. Reduce the size or bezel to stay under 32 megapixels.'
+  : 'Export didn’t finish. Try a smaller size.';
+
 async function exportCurrent() {
   if ($('export').disabled) return;
   const feedback = $('feedback');
-  const fmt = format();
   try {
-    if (bothScreens() && $('bothScreens').checked) {
-      // Cover display first, then the open one.
-      const each = async fn => {
-        const out = [];
-        for (const index of [closedIndex(), openIndex()])
-          out.push(await withMode(index, () => fn(modes[index]), naturalOrient(modes[index])));
-        return out;
-      };
-      let files, overlays;
-      if (fmt === 'png' || fmt === 'svg') files = (await each(() => exportFiles(fmt))).flat();
-      else {
-        const parts = await each(async mode => {
-          const overlay = `${baseName()}-overlay.png`;
-          return {screen:unityScreen(overlay, mode.name), overlay, png:fmt === 'bundle' && await naturalOverlay()};
-        });
-        files = [{name:`${selected}.device`, blob:jsonBlob(unityDevice(parts.map(part => part.screen)))}];
-        overlays = parts.map(part => part.overlay);
-        if (fmt === 'bundle') files.push(...parts.map(part => ({name:part.overlay, blob:part.png})));
-      }
-      const name = fmt === 'device' ? files[0].name : `${selected}-open-and-folded-${fmt === 'bundle' ? 'unity' : fmt}.zip`;
-      if (files.length === 1) download(files[0].blob, name);
-      else {
-        const entries = await Promise.all(files.map(async f => ({name:f.name, bytes:new Uint8Array(await f.blob.arrayBuffer())})));
-        download(makeZip(entries), name);
-      }
-      feedback.textContent = fmt === 'device'
-        ? `Saved ${name} with both screens. It expects ${overlays.join(' and ')} beside it.`
-        : `Saved ${name}: ${files.map(f => f.name).join(', ')}.`;
-      return;
-    }
-    const files = await exportFiles(fmt);
-    if (files.length === 1) {
-      download(files[0].blob, files[0].name);
-      feedback.textContent = fmt === 'device'
-        ? `Saved ${files[0].name}. It expects ${baseName()}-overlay.png beside it.`
-        : `Saved ${files[0].name}`;
-    } else {
-      const name = `${baseName()}-unity.zip`;
-      const entries = await Promise.all(files.map(async f => ({name:f.name, bytes:new Uint8Array(await f.blob.arrayBuffer())})));
-      download(makeZip(entries), name);
-      feedback.textContent = `Saved ${name}: ${files.map(f => f.name).join(' and ')}.`;
-    }
+    const {files, name, message} = await exportSet(format());
+    if (files.length === 1) download(files[0].blob, name);
+    else download(makeZip(await zipEntries(files)), name);
+    feedback.textContent = message;
   } catch (error) {
-    feedback.textContent = error instanceof RangeError
-      ? 'Too large to export. Reduce the size or bezel to stay under 32 megapixels.'
-      : 'Export didn’t finish. Try a smaller size.';
+    feedback.textContent = exportError(error);
   }
 }
+
+/* ---------- Exporting several devices ---------- */
+
+// Sets up another device just long enough to export it, then puts everything
+// back: its first display mode (folded, for foldables), in its natural
+// orientation, with its own or saved bezel, density and name.
+async function withDevice(id, fn) {
+  const keep = {selected, modes, mode:$('mode').value, drafts, orientation, model,
+    side:$('bezelSide').value, end:$('bezelEnd').value, ppi:$('ppi').value, name:$('friendlyName').value, note:$('ppiNote').textContent};
+  try {
+    selected = id;
+    setModes(catalog.get(id).modes);
+    const mode = modes[0];
+    drafts = buildDrafts(mode);
+    const bezel = overrides()[id]?.[mode.name]?.bezel ?? defaultBezel(mode);
+    $('bezelSide').value = bezel.side;
+    $('bezelEnd').value = bezel.end;
+    refreshUnityDefaults();
+    orientation = naturalOrient(mode);
+    model = drafts[orientation];
+    return await fn();
+  } finally {
+    selected = keep.selected;
+    setModes(keep.modes);
+    $('mode').value = keep.mode;
+    ({drafts, orientation, model} = keep);
+    $('bezelSide').value = keep.side;
+    $('bezelEnd').value = keep.end;
+    $('ppi').value = keep.ppi;
+    $('friendlyName').value = keep.name;
+    $('ppiNote').textContent = keep.note;
+  }
+}
+
+const exportable = () => [...catalog.values()].filter(device => device.modes?.length);
+// Release years: Apple's launch years, and the announced year on each phone's
+// GSMArena page for the others.
+const RELEASE_YEAR = {"pixel-11-pro-xl":2026,"pixel-11-pro":2026,"pixel-11":2026,"pixel-10a":2026,"pixel-10-pro-xl":2025,"pixel-10-pro":2025,"pixel-10":2025,"galaxy-a27":2026,"galaxy-a36":2025,"galaxy-a37":2026,"galaxy-a56":2025,"galaxy-a57":2026,"galaxy-s24":2024,"galaxy-s24-ultra":2024,"galaxy-s25":2025,"galaxy-s25-edge":2025,"galaxy-s25-fe":2025,"galaxy-s25-ultra":2025,"galaxy-s26":2026,"galaxy-s26-fe":2026,"galaxy-s26-ultra":2026,"galaxy-z-flip6":2024,"galaxy-z-flip7":2025,"galaxy-z-flip7-fe":2025,"galaxy-z-flip8":2026,"galaxy-z-fold6":2024,"galaxy-z-fold7":2025,"galaxy-z-fold8":2026,"galaxy-z-fold8-ultra":2026,"ipad-10th-generation":2022,"ipad-5th-generation":2017,"ipad-6th-generation":2018,"ipad-7th-generation":2019,"ipad-8th-generation":2020,"ipad-9th-generation":2021,"ipad-a16":2025,"ipad-air":2013,"ipad-air-11-inch-m2":2024,"ipad-air-11-inch-m3":2025,"ipad-air-11-inch-m4":2026,"ipad-air-13-inch-m2":2024,"ipad-air-13-inch-m3":2025,"ipad-air-13-inch-m4":2026,"ipad-air-2":2014,"ipad-air-3rd-generation":2019,"ipad-air-4th-generation":2020,"ipad-air-5th-generation":2022,"ipad-mini-2":2013,"ipad-mini-3":2014,"ipad-mini-4":2015,"ipad-mini-5th-generation":2019,"ipad-mini-6th-generation":2021,"ipad-mini-a17-pro":2024,"ipad-pro-10-5-inch":2017,"ipad-pro-11-inch":2018,"ipad-pro-11-inch-2nd-generation":2020,"ipad-pro-11-inch-3rd-generation":2021,"ipad-pro-11-inch-4th-generation-8gb":2022,"ipad-pro-11-inch-m4-8gb":2024,"ipad-pro-11-m5":2025,"ipad-pro-12-9-inch-1st-generation":2015,"ipad-pro-12-9-inch-2nd-generation":2017,"ipad-pro-12-9-inch-3rd-generation":2018,"ipad-pro-12-9-inch-4th-generation":2020,"ipad-pro-12-9-inch-5th-generation":2021,"ipad-pro-12-9-inch-6th-generation-8gb":2022,"ipad-pro-13-inch-m4-8gb":2024,"ipad-pro-13-inch-m5-12gb":2025,"ipad-pro-9-7-inch":2016,"iphone-11":2019,"iphone-11-pro":2019,"iphone-11-pro-max":2019,"iphone-12":2020,"iphone-12-mini":2020,"iphone-12-pro":2020,"iphone-12-pro-max":2020,"iphone-13":2021,"iphone-13-mini":2021,"iphone-13-pro":2021,"iphone-13-pro-max":2021,"iphone-14":2022,"iphone-14-plus":2022,"iphone-14-pro":2022,"iphone-14-pro-max":2022,"iphone-15":2023,"iphone-15-plus":2023,"iphone-15-pro":2023,"iphone-15-pro-max":2023,"iphone-16":2024,"iphone-16-plus":2024,"iphone-16-pro":2024,"iphone-16-pro-max":2024,"iphone-16e":2025,"iphone-17":2025,"iphone-17-pro":2025,"iphone-17-pro-max":2025,"iphone-17e":2026,"iphone-18-pro":2026,"iphone-18-pro-max":2026,"iphone-5s":2013,"iphone-6":2014,"iphone-6-plus":2014,"iphone-6s":2015,"iphone-6s-plus":2015,"iphone-7":2016,"iphone-7-plus":2016,"iphone-8":2017,"iphone-8-plus":2017,"iphone-air":2025,"iphone-duo":2026,"iphone-se-1st-generation":2016,"iphone-se-2nd-generation":2020,"iphone-se-3rd-generation":2022,"iphone-x":2017,"iphone-xr":2018,"iphone-xs":2018,"iphone-xs-max":2018,"oppo-a6-pro":2025,"oppo-find-n3":2023,"oppo-find-n3-flip":2023,"oppo-find-n5":2025,"oppo-find-n6":2026,"oppo-find-x10":2026,"oppo-find-x10-pro-max":2026,"oppo-find-x8":2024,"oppo-find-x8-pro":2024,"oppo-find-x9":2025,"oppo-find-x9-pro":2025,"oppo-find-x9-ultra":2026,"oppo-k15":2026,"oppo-reno16":2026,"oppo-reno16-pro":2026,"pixel-10-pro-fold":2025,"pixel-11-pro-fold":2026,"pixel-9-pro-fold":2024,"pixel-fold":2023,"vivo-iqoo-16":2026,"vivo-t5":2026,"vivo-v60":2025,"vivo-v80":2026,"vivo-x-flip":2023,"vivo-x-fold3-pro":2024,"vivo-x-fold5":2025,"vivo-x-fold6":2026,"vivo-x200":2024,"vivo-x200-pro":2024,"vivo-x300":2025,"vivo-x300-pro":2025,"vivo-x500":2026,"vivo-x500-pro":2026,"vivo-x500-pro-max":2026,"vivo-y600":2026};
+const yearOf = device => RELEASE_YEAR[device.id] ?? null;
+
+// Device Type, Brand and Released After each narrow the list. Released
+// After keeps devices from that year on.
+const isTablet = d => d.category === 'iPad';
+const BATCH_TYPES = [
+  {id:'phone', label:'Phone', apple:'iPhone', test:d => !foldOf(d) && !isTablet(d)},
+  {id:'tablet', label:'Tablet', apple:'iPad', test:isTablet},
+  {id:'foldable', label:'Fold', apple:'Duo', test:d => Boolean(foldOf(d)) && d.fold !== 'flip'},
+  {id:'flip', label:'Flip', apple:null, test:d => d.fold === 'flip'}
+];
+function batchMatches(device) {
+  const brand = $('batchBrand').value;
+  if (brand && brand !== 'all' && (device.brand ?? 'Apple') !== brand) return false;
+  const type = BATCH_TYPES.find(t => t.id === $('batchType').value);
+  if (type && !type.test(device)) return false;
+  const from = Number($('batchYear').value);
+  return !from || (yearOf(device) ?? 0) >= from;
+}
+// Phone, Tablet and Fold read iPhone, iPad and Duo while the brand is Apple.
+// Fold means book-style foldables and the iPhone Duo; Flip, flip phones.
+function batchTypeLabels() {
+  const apple = $('batchBrand').value === 'Apple';
+  for (const type of BATCH_TYPES) {
+    const option = $('batchType').querySelector(`option[value="${type.id}"]`);
+    // Apple makes no flip phones: leave that choice out.
+    option.hidden = option.disabled = apple && type.apple === null;
+    if (type.apple) option.textContent = apple ? type.apple : type.label;
+  }
+  if ($('batchType').selectedOptions[0]?.disabled && $('batchType').value) $('batchType').value = 'all';
+  const typeButton = $('batchFilters').querySelector('[data-for="batchType"]');
+  if (typeButton) showPick(typeButton);
+}
+function applyBatchFilter() {
+  batchTypeLabels();
+  const query = $('batchSearch').value.trim().toLowerCase();
+  for (const label of $('batchList').querySelectorAll('label[data-search]'))
+    label.hidden = (Boolean(query) && !label.dataset.search.includes(query)) || !batchMatches(catalog.get(label.querySelector('input').dataset.id));
+  for (const group of $('batchList').querySelectorAll('.batch-group')) group.hidden = !group.querySelector('label[data-search]:not([hidden])');
+  const shown = $('batchList').querySelectorAll('label[data-search]:not([hidden])').length;
+  $('batchShown').textContent = `${shown} of ${batchChecks().length} shown`;
+  $('batchEmpty').hidden = shown > 0;
+}
+// Three dropdowns in a row. Each shows its title until something is picked;
+// its first choice (All Brands, All Types, Any Year) clears that filter.
+// The menus are drawn here rather than by the browser, so they always open
+// downward: macOS opens a native menu over the picked option, upward. A
+// hidden <select> holds each value for the filter code.
+function fillBatchFilters() {
+  const menu = (id, title, all, options) => {
+    const select = document.createElement('select');
+    select.id = id;
+    select.hidden = true;
+    select.tabIndex = -1;
+    const placeholder = new Option(title, '', true, true);
+    placeholder.hidden = placeholder.disabled = true;
+    select.append(placeholder, new Option(all, 'all'), ...options.map(([value, text]) => new Option(text, value)));
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'pick';
+    button.dataset.for = id;
+    button.setAttribute('aria-haspopup', 'listbox');
+    button.setAttribute('aria-expanded', 'false');
+    button.setAttribute('aria-label', title);
+    select.addEventListener('change', () => { showPick(button); applyBatchFilter(); });
+    showPick(button, select);
+    const wrap = document.createElement('span');
+    wrap.append(select, button);
+    return wrap;
+  };
+  const years = [];
+  for (let year = 2011; year <= 2026; year++) years.push([year, `${year} or later`]);
+  $('batchFilters').replaceChildren(
+    menu('batchBrand', 'Brand', 'All Brands', BRANDS.map(name => [name, name])),
+    menu('batchType', 'Device Type', 'All Types', BATCH_TYPES.map(type => [type.id, type.label])),
+    menu('batchYear', 'Released Year', 'Any Year', years));
+}
+function showPick(button, select = $(button.dataset.for)) {
+  button.textContent = select.selectedOptions[0]?.text ?? '';
+  button.classList.toggle('chosen', select.value !== '');
+}
+
+// The open menu: one at a time, below its button.
+const pickList = document.createElement('div');
+pickList.className = 'pick-list';
+pickList.setAttribute('role', 'listbox');
+pickList.popover = 'auto';
+let pickButton = null;
+function openPick(button, focusLast = false) {
+  const select = $(button.dataset.for);
+  pickButton = button;
+  pickList.replaceChildren(...[...select.options].filter(o => !o.hidden && !o.disabled).map(option => {
+    const item = document.createElement('div');
+    item.setAttribute('role', 'option');
+    item.tabIndex = -1;
+    item.dataset.value = option.value;
+    item.textContent = option.text;
+    item.setAttribute('aria-selected', String(option.value === select.value));
+    return item;
+  }));
+  pickList.setAttribute('aria-label', button.getAttribute('aria-label'));
+  $('batchDialog').append(pickList);
+  pickList.showPopover();
+  const r = button.getBoundingClientRect();
+  pickList.style.left = `${Math.round(r.left)}px`;
+  pickList.style.top = `${Math.round(r.bottom + 4)}px`;
+  pickList.style.minWidth = `${Math.round(r.width)}px`;
+  pickList.style.maxHeight = `${Math.max(120, Math.round(innerHeight - r.bottom - 16))}px`;
+  button.setAttribute('aria-expanded', 'true');
+  const items = [...pickList.children];
+  const start = items.find(item => item.getAttribute('aria-selected') === 'true') ?? (focusLast ? items.at(-1) : items[0]);
+  start?.focus();
+  start?.scrollIntoView({block:'nearest'});
+}
+function choosePick(item) {
+  const select = $(pickButton.dataset.for);
+  const button = pickButton;
+  pickList.hidePopover();
+  button.focus();
+  if (select.value === item.dataset.value) return;
+  select.value = item.dataset.value;
+  select.dispatchEvent(new Event('change'));
+}
+pickList.addEventListener('toggle', event => {
+  if (event.newState === 'closed' && pickButton) pickButton.setAttribute('aria-expanded', 'false');
+});
+pickList.addEventListener('click', event => {
+  const item = event.target.closest('[role=option]');
+  if (item) choosePick(item);
+});
+pickList.addEventListener('keydown', event => {
+  const items = [...pickList.children];
+  const at = items.indexOf(document.activeElement);
+  const go = i => { const item = items[Math.max(0, Math.min(items.length - 1, i))]; item.focus(); item.scrollIntoView({block:'nearest'}); };
+  if (event.key === 'ArrowDown') go(at + 1);
+  else if (event.key === 'ArrowUp') go(at - 1);
+  else if (event.key === 'Home') go(0);
+  else if (event.key === 'End') go(items.length - 1);
+  else if (event.key === 'Enter' || event.key === ' ') { if (at >= 0) choosePick(items[at]); }
+  else if (event.key === 'Escape') { pickList.hidePopover(); pickButton?.focus(); }
+  else if (event.key === 'Tab') { pickList.hidePopover(); pickButton?.focus(); return; }
+  else return;
+  event.preventDefault();
+  event.stopPropagation();
+});
+$('batchFilters').addEventListener('click', event => {
+  const button = event.target.closest('.pick');
+  if (!button) return;
+  if (pickList.matches(':popover-open') && pickButton === button) pickList.hidePopover();
+  else openPick(button);
+});
+$('batchFilters').addEventListener('keydown', event => {
+  const button = event.target.closest('.pick');
+  if (button && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+    event.preventDefault();
+    openPick(button, event.key === 'ArrowUp');
+  }
+});
+$('batchReset').addEventListener('click', () => {
+  $('batchSearch').value = '';
+  fillBatchFilters();
+  applyBatchFilter();
+});
+const batchChecks = () => [...$('batchList').querySelectorAll('input[data-id]')];
+function batchCount() {
+  const picked = batchChecks().filter(input => input.checked);
+  store.set('batchSelection', picked.map(input => input.dataset.id));
+  $('batchExport').textContent = picked.length === 1 ? 'Export 1 Device' : `Export ${picked.length} Devices`;
+  $('batchExport').disabled = !picked.length;
+  for (const box of $('batchList').querySelectorAll('input[data-brand]')) {
+    const inBrand = batchChecks().filter(input => input.dataset.brandOf === box.dataset.brand);
+    const on = inBrand.filter(input => input.checked).length;
+    box.checked = on === inBrand.length && on > 0;
+    box.indeterminate = on > 0 && on < inBrand.length;
+    const legend = box.closest('legend');
+    legend.querySelector('[data-clear]').hidden = !on;
+    legend.querySelector('[data-count]').textContent = on ? `${on} selected` : '';
+  }
+}
+function fillBatch() {
+  const saved = new Set(store.get('batchSelection', [selected]));
+  const brands = new Map();
+  for (const device of exportable()) {
+    const brand = device.brand ?? 'Apple';
+    if (!brands.has(brand)) brands.set(brand, []);
+    brands.get(brand).push(device);
+  }
+  const groups = [...brands].map(([brand, devices]) => {
+    const group = document.createElement('fieldset');
+    group.className = 'batch-group';
+    const legend = document.createElement('legend');
+    legend.innerHTML = `<label class="check"><input type="checkbox" data-brand="${brand}"><span>${brand}</span></label><span class="note" data-count="${brand}"></span><button type="button" class="link" data-clear="${brand}" hidden>Clear Selected</button>`;
+    const list = document.createElement('div');
+    list.className = 'batch-items';
+    for (const device of devices) {
+      const label = document.createElement('label');
+      label.className = 'check';
+      label.dataset.search = `${brand} ${device.name}`.toLowerCase();
+      label.innerHTML = `<input type="checkbox" data-id="${device.id}" data-brand-of="${brand}"${saved.has(device.id) ? ' checked' : ''}><span class="batch-name"><span></span><small></small></span>`;
+      label.querySelector('.batch-name span').textContent = device.name;
+      label.querySelector('small').textContent = [foldOf(device) && 'Foldable', yearOf(device)].filter(Boolean).join(' · ');
+      list.append(label);
+    }
+    group.append(legend, list);
+    return group;
+  });
+  $('batchList').replaceChildren(...groups);
+  fillBatchFilters();
+  $('batchStatus').textContent = '';
+  syncBatchOptions();
+  applyBatchFilter();
+  batchCount();
+}
+$('batchOpen').addEventListener('click', () => {
+  $('exportMenu').hidePopover?.();
+  fillBatch();
+  $('batchDialog').showModal();
+  $('batchSearch').focus();
+});
+// Clear Selected unticks every device of that brand, including ones a filter
+// is hiding.
+$('batchList').addEventListener('click', event => {
+  const brand = event.target.closest('[data-clear]')?.dataset.clear;
+  if (!brand) return;
+  for (const input of batchChecks()) if (input.dataset.brandOf === brand) input.checked = false;
+  batchCount();
+});
+$('batchList').addEventListener('change', event => {
+  const brand = event.target.dataset.brand;
+  if (brand) for (const input of batchChecks()) if (input.dataset.brandOf === brand && !input.closest('label').hidden) input.checked = event.target.checked;
+  batchCount();
+});
+$('batchSearch').addEventListener('input', applyBatchFilter);
+$('batchAll').addEventListener('click', () => { for (const input of batchChecks()) if (!input.closest('label').hidden) input.checked = true; batchCount(); });
+$('batchNone').addEventListener('click', () => { for (const input of batchChecks()) input.checked = false; batchCount(); });
+$('batchCancel').addEventListener('click', () => $('batchDialog').close());
+
+async function exportBatch() {
+  const ids = batchChecks().filter(input => input.checked).map(input => input.dataset.id);
+  if (!ids.length || editing) return;
+  const fmt = format();
+  const status = $('batchStatus');
+  const entries = [], failed = [];
+  $('batchExport').disabled = true;
+  for (const [i, id] of ids.entries()) {
+    status.textContent = `Exporting ${i + 1} of ${ids.length}: ${catalog.get(id).name}…`;
+    await new Promise(requestAnimationFrame);
+    try {
+      const {files} = await withDevice(id, () => exportSet(fmt));
+      entries.push(...await zipEntries(files, `${id}/`));
+    } catch {
+      failed.push(catalog.get(id).name);
+    }
+  }
+  if (entries.length) {
+    const name = `overlay-studio-${ids.length}-devices-${fmt === 'bundle' ? 'unity' : fmt}.zip`;
+    download(makeZip(entries), name);
+    const saved = ids.length - failed.length;
+    status.textContent = `Saved ${name} with ${saved} ${saved === 1 ? 'device' : 'devices'}.` + (failed.length ? ` Couldn’t export ${failed.join(', ')}.` : '');
+  } else status.textContent = 'Nothing was exported. Try a smaller size or bezel.';
+  batchCount();
+}
+$('batchExport').addEventListener('click', exportBatch);
+
+// The popup has its own format and option controls. They mirror the ones in
+// the Export menu, so a choice made in either place holds in both.
+function syncBatchOptions() {
+  const fmt = format();
+  document.querySelector(`input[name=batchFmt][value="${fmt}"]`).checked = true;
+  $('batchBoth').checked = $('bothScreens').checked;
+  $('batchGuide').checked = $('printGuide').checked;
+  $('batchGuideRow').hidden = fmt === 'bundle' || fmt === 'device';
+  $('batchFormat').textContent = 'One folder per device, zipped. Uses your frame settings and each device’s first display mode.';
+}
+for (const radio of document.querySelectorAll('input[name=batchFmt]')) radio.addEventListener('change', () => {
+  const main = document.querySelector(`input[name=format][value="${radio.value}"]`);
+  main.checked = true;
+  main.dispatchEvent(new Event('change'));
+  syncBatchOptions();
+});
+for (const [mine, main] of [['batchBoth', 'bothScreens'], ['batchGuide', 'printGuide']]) $(mine).addEventListener('change', () => {
+  $(main).checked = $(mine).checked;
+  $(main).dispatchEvent(new Event('change'));
+});
 
 function refreshFormat() {
   const fmt = format();
@@ -1395,6 +1721,36 @@ function showFoldBar() {
   $('foldClosed').disabled = $('foldOpen').disabled = editing;
 }
 
+// Display Zoom and other screen modes of devices that don't fold: one button
+// each, beside where the Folded and Open buttons go.
+function showZoomBar() {
+  const show = !foldOf() && modes.length > 1;
+  $('zoomBar').hidden = $('zoomSep').hidden = !show;
+  if (!show) return;
+  const current = $('mode').value;
+  const names = modes.map(mode => mode.name.replace(/^Display Zoom:\s*(On|Off)$/, 'Zoom $1').replace(/^Display Zoom:\s*/, ''));
+  if ($('zoomBar').dataset.names !== names.join('|')) {
+    $('zoomBar').dataset.names = names.join('|');
+    $('zoomBar').replaceChildren(...names.map((name, i) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.index = i;
+      button.textContent = name;
+      return button;
+    }));
+  }
+  for (const button of $('zoomBar').children) {
+    button.setAttribute('aria-pressed', String(button.dataset.index === current));
+    button.disabled = editing;
+  }
+}
+$('zoomBar').addEventListener('click', event => {
+  const index = event.target.closest('button')?.dataset.index;
+  if (index === undefined || index === $('mode').value || editing) return;
+  $('mode').value = index;
+  $('mode').dispatchEvent(new Event('change'));
+});
+
 function savedDrafts(mode) {
   const saved = overrides()[selected]?.[mode.name];
   if (!saved) return null;
@@ -1419,7 +1775,7 @@ function setFolded(folded) {
   $('mode').value = String(to);
   orientation = toOrient;
   loadMode(true);
-  showFoldBar();
+  showFoldBar(); showZoomBar();
 }
 function rememberOpen() {
   const current = currentMode();
