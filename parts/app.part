@@ -556,17 +556,19 @@ function cutoutShape(m, orient) {
 // through, so it stays identifiable in Unity), or left out. A notch is part
 // of the bezel, so it always shows. The .device file keeps the cutout either way.
 const CAMERA_STATES = ['show', 'under', 'hide'];
+// Choices last for this visit only: every visit starts with the camera on,
+// and under-display cameras drawn as such. Earlier versions saved them.
+const cameraChoices = {};
+try { for (const key of ['cameraStates', 'hiddenCameras']) localStorage.removeItem('overlay-studio.' + key); } catch {}
 // Displays with an under-display camera start in that state. The iPhone Duo's
 // inner camera only shows while it's in use (SafeArea.info's "Inner Camera").
 const UNDER_DISPLAY = {'iphone-duo':['Partially Open','Fully Open'], 'galaxy-z-fold6':['Open']};
 const hasCamera = m => m.cutout.shape !== 'none' && m.cutout.shape !== 'notch';
 function cameraState(mode = currentMode()) {
   if (!mode) return 'show';
-  const saved = store.get('cameraStates', {})[selected]?.[mode.name];
+  const saved = cameraChoices[selected]?.[mode.name];
   const under = hasUnderCamera(mode);
   if (CAMERA_STATES.includes(saved)) return saved === 'under' && !under ? 'show' : saved;
-  // Earlier versions only had on and off.
-  if (store.get('hiddenCameras', {})[selected]?.[mode.name]) return 'hide';
   return under ? 'under' : 'show';
 }
 function hasUnderCamera(mode = currentMode()) {
@@ -591,12 +593,7 @@ function showCamera() {
 function setCameraState() {
   const state = !$('camera').checked ? 'hide' : $('underCamera').checked && hasUnderCamera() ? 'under' : 'show';
   const name = currentMode().name;
-  const all = store.get('cameraStates', {});
-  all[selected] ??= {};
-  all[selected][name] = state;
-  store.set('cameraStates', all);
-  const old = store.get('hiddenCameras', {});
-  if (old[selected]) { delete old[selected][name]; store.set('hiddenCameras', old); }
+  (cameraChoices[selected] ??= {})[name] = state;
   schedule();
 }
 $('camera').addEventListener('input', setCameraState);
