@@ -599,8 +599,8 @@ function setCameraState() {
 $('camera').addEventListener('input', setCameraState);
 $('underCamera').addEventListener('input', setCameraState);
 
-// An under-display camera: a see-through disc with a light ring, centred on
-// the camera's area, so the game shows through but the spot is easy to find.
+// An under-display camera: a see-through dark disc on the camera's area, so
+// the game shows through but the spot is still easy to find.
 function underCamera(m, orient, ox, oy) {
   if (cameraOf(m) !== 'under') return null;
   const cut = cutoutShape(m, orient);
@@ -608,7 +608,7 @@ function underCamera(m, orient, ox, oy) {
   const r = Math.min(cut.w, cut.h) / 2;
   const lens = m.cutout.shape === 'pill' ? islandLens(m, orient) : null;
   const cx = lens ? lens.cx : cut.x + cut.w/2, cy = lens ? lens.cy : cut.y + cut.h/2;
-  return {cx:ox+cx, cy:oy+cy, r, ring:Math.max(1.5, r*.12)};
+  return {cx:ox+cx, cy:oy+cy, r};
 }
 
 // A notch hangs from the bezel: rounded lower corners and small curved
@@ -741,10 +741,9 @@ function paint(canvas, scale, {m = model, orient = orientation, guide = false, g
   }
   const under = underCamera(m, orient, bx, by);
   if (under) {
-    const {cx, cy, r, ring} = under;
+    const {cx, cy, r} = under;
     ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI*2);
     ctx.fillStyle = 'rgb(0 0 0 / .3)'; ctx.fill();
-    ctx.lineWidth = ring; ctx.strokeStyle = 'rgb(255 255 255 / .6)'; ctx.stroke();
   }
   ctx.restore();
 }
@@ -793,7 +792,7 @@ function buildSVG(m, orient, guide) {
     out.push(`<circle cx="${num(bx+cx-r*.32)}" cy="${num(by+cy-r*.32)}" r="${num(r*.16)}" fill="#788cc8" fill-opacity=".35"/>`);
   }
   const under = underCamera(m, orient, bx, by);
-  if (under) out.push(`<circle cx="${num(under.cx)}" cy="${num(under.cy)}" r="${num(under.r)}" fill="#000" fill-opacity=".3" stroke="#fff" stroke-opacity=".6" stroke-width="${num(under.ring)}"/>`);
+  if (under) out.push(`<circle cx="${num(under.cx)}" cy="${num(under.cy)}" r="${num(under.r)}" fill="#000" fill-opacity=".3"/>`);
   out.push('</g></svg>');
   return out.join('\n');
 }
